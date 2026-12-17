@@ -195,6 +195,8 @@ Ensure you have the following installed on your system:
 
 ## 🚀 Installation & Local Setup
 
+After installing the backend and frontend dependencies below, start both servers with `npm run dev` from either the repository root or the frontend directory. The backend listens on port 8000 and Vite on port 3000. To run them in separate terminals, use the backend command below and `npm run dev:frontend` in the frontend directory.
+
 ### 1. Database Setup (Supabase / PostgreSQL)
 
 1. Log in to your **[Supabase Dashboard](https://supabase.com/dashboard)** and create a new project.
@@ -228,21 +230,11 @@ Ensure you have the following installed on your system:
    ```
 
 4. Create your `.env` file from the example:
-   ```bash
-   cp .env.example .env
+   ```powershell
+   Copy-Item .env.example .env
    ```
 
-5. Edit `.env` with your Supabase credentials:
-   ```env
-   SUPABASE_URL=https://your-project-ref.supabase.co
-   SUPABASE_KEY=your-supabase-service-role-or-anon-key
-   DATABASE_URL=postgresql://postgres:password@db.your-project-ref.supabase.co:5432/postgres?sslmode=require
-   PORT=8000
-   HOST=0.0.0.0
-   ADMIN_USERNAME=admin
-   ADMIN_PASSWORD=admin123
-   CORS_ALLOWED_ORIGIN=http://localhost:3000,http://localhost:5173,*
-   ```
+5. Edit `.env` with your Supabase project URL and service-role key, then set a strong admin username and password. Never expose the service-role key in frontend variables.
 
 6. Start the FastAPI development server:
    ```bash
@@ -267,12 +259,17 @@ Ensure you have the following installed on your system:
    npm install
    ```
 
-3. Start the Vite development server:
-   ```bash
-   npm run dev
+3. Optionally create `.env.local` from the example. Leave `VITE_API_BASE_URL` empty for local development so Vite uses its API proxy:
+   ```powershell
+   Copy-Item .env.example .env.local
    ```
 
-4. Open your browser and visit:
+4. If you started the backend separately, start only the Vite development server:
+   ```bash
+   npm run dev:frontend
+   ```
+
+5. Open your browser and visit:
    ```
    http://localhost:3000
    ```
@@ -285,14 +282,23 @@ Ensure you have the following installed on your system:
 
 | Variable | Description | Example / Default |
 |---|---|---|
-| `SUPABASE_URL` | Supabase project API URL | `https://xyz.supabase.co` |
-| `SUPABASE_KEY` | Supabase anon or service-role key | `eyJh...` |
-| `DATABASE_URL` | PostgreSQL connection string | `postgresql://postgres:...@db.xyz.supabase.co:5432/postgres` |
-| `PORT` | API server port | `8000` |
+| `SUPABASE_URL` | Supabase project API URL | `https://YOUR_PROJECT_REF.supabase.co` |
+| `SUPABASE_SERVICE_ROLE_KEY` | Private backend key for database and storage access | Set from Supabase; keep secret |
+| `PORT` | API server port; supplied by hosting provider in production | `8000` locally |
 | `HOST` | API host interface | `0.0.0.0` |
-| `ADMIN_USERNAME` | Admin login username | `admin` |
-| `ADMIN_PASSWORD` | Admin login password | `admin123` |
-| `CORS_ALLOWED_ORIGIN` | Allowed CORS origins (comma-separated) | `http://localhost:3000,*` |
+| `ADMIN_USERNAME` | Admin login username | Set a non-default value |
+| `ADMIN_PASSWORD` | Admin login password | Set a long, unique password |
+| `CORS_ALLOWED_ORIGIN` | Allowed origins, comma-separated | Local URLs for development; exact Vercel origin in production |
+
+Copy `gadkille-project/fastapi-backend/.env.example` to `.env` for local work. In Vercel, set backend secrets on the project and leave `VITE_API_BASE_URL` unset so the frontend uses the same-origin API rewrite.
+
+### Frontend (`gadkille-project/gadkille-vite/.env.local`)
+
+| Variable | Description | Example |
+|---|---|---|
+| `VITE_API_BASE_URL` | Optional local FastAPI override; leave empty for Vite proxy and Vercel's same-origin `/api` routing | `http://localhost:8000` |
+
+Copy `gadkille-project/gadkille-vite/.env.example` to `.env.local` for local work. Production requests use Vercel's `/api` rewrite; only variables prefixed with `VITE_` are exposed to visitors' browsers, so never put the Supabase service-role key there.
 
 ---
 
@@ -352,6 +358,21 @@ python test_dinvishesh.py
 ---
 
 ## 🚢 Production Deployment
+
+### Deploy the frontend and API as Vercel Services
+
+1. Push this repository to GitHub and import it in Vercel.
+2. Set the Vercel project **Root Directory** to `gadkille-project`. `gadkille-project/vercel.json` declares the FastAPI and Vite services and routes `/api/*` and `/uploads/*` to FastAPI; other paths go to Vite.
+3. Configure these project environment variables in Vercel:
+
+- `SUPABASE_URL`
+- `SUPABASE_SERVICE_ROLE_KEY` (keep this secret; never add it as a `VITE_*` variable)
+- `ADMIN_USERNAME` and `ADMIN_PASSWORD` (set non-default credentials)
+- `CORS_ALLOWED_ORIGIN` set to the exact Vercel origin, such as `https://your-project.vercel.app`
+
+Leave `VITE_API_BASE_URL` unset in Vercel. The browser calls the same-origin `/api` paths, and Vercel routes those requests to FastAPI. No service binding is needed because the static frontend does not make server-side calls to FastAPI.
+
+Create the Supabase tables using `gadkille-project/supabase.sql` and configure the public `images` storage bucket before using admin uploads. The local SQLite database and local upload folders are not durable on serverless hosting; production must use the configured Supabase database and storage. Existing local SQLite records are not automatically copied to Supabase.
 
 ### 1. Build Frontend
 Create an optimized production bundle:

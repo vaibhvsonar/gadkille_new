@@ -1,10 +1,12 @@
 import json
+import os
 import sqlite3
+import tempfile
 from datetime import datetime, date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from config import SUPABASE_URL, SUPABASE_KEY
+from config import IS_VERCEL_RUNTIME, SUPABASE_URL, SUPABASE_KEY
 
 # Official Supabase Python SDK import
 try:
@@ -13,7 +15,13 @@ except ImportError:
     create_client = None
     SupabaseClient = Any
 
-LOCAL_DB_PATH = Path(__file__).parent / "gadkille_admin.db"
+def _local_data_dir() -> Path:
+    if IS_VERCEL_RUNTIME:
+        return Path(tempfile.gettempdir()) / "gadkille"
+    return Path(__file__).parent
+
+
+LOCAL_DB_PATH = _local_data_dir() / "gadkille_admin.db"
 
 _supabase_client: Optional[Any] = None
 _local_conn: Optional[sqlite3.Connection] = None
@@ -230,6 +238,11 @@ class _ResilientStorageBucket:
                 except Exception as second_err:
                     print(f"⚠️ Supabase Storage upload fallback ({first_err} / {second_err})")
 
+        if IS_VERCEL_RUNTIME:
+            raise RuntimeError(
+                "Supabase Storage upload failed on Vercel; local file storage is not durable."
+            )
+
         # Local fallback if Supabase Storage bucket policy or key is not yet applied
         self._used_cloud = False
         for base_dir in (LOCAL_UPLOADS_DIR, VITE_PUBLIC_UPLOADS_DIR):
@@ -341,6 +354,10 @@ class _ResilientTableProxy:
         try:
             return self._sdk_query.execute()
         except Exception as e:
+            if IS_VERCEL_RUNTIME:
+                raise RuntimeError(
+                    "Supabase query failed on Vercel; local SQLite fallback is disabled."
+                ) from e
             print(f"⚠️ Supabase SDK query fallback ({e})")
             return self._fallback_query.execute()
 
@@ -465,7 +482,7 @@ CREATE TABLE IF NOT EXISTS volunteers (
     phone TEXT NOT NULL,
     email TEXT NOT NULL,
     district TEXT NOT NULL,
-    occupation TEXT,
+    occupation TEXT NOT NULL DEFAULT 'Not provided',
     interests TEXT DEFAULT '[]',
     availability TEXT,
     trekking_experience TEXT,
@@ -496,6 +513,7 @@ CREATE TABLE IF NOT EXISTS donations (
     purpose TEXT NOT NULL DEFAULT 'सामान्य संवर्धन निधी',
     project_name TEXT NOT NULL DEFAULT 'सामान्य संवर्धन निधी',
     payment_method TEXT NOT NULL DEFAULT 'UPI',
+    upi_id TEXT NOT NULL DEFAULT '',
     transaction_ref TEXT DEFAULT '',
     transaction_reference TEXT DEFAULT '',
     pan_number TEXT DEFAULT '',
@@ -724,6 +742,16 @@ CREATE TABLE IF NOT EXISTS member_manogat (
 async def init_db() -> None:
     global _supabase_client, _local_conn
 
+    if IS_VERCEL_RUNTIME:
+        if not os.getenv("SUPABASE_URL") or not _has_real_supabase_key():
+            raise RuntimeError(
+                "Vercel requires SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY; "
+                "local SQLite storage is ephemeral."
+            )
+        if create_client is None:
+            raise RuntimeError("The supabase package is required by the Vercel backend.")
+
+    LOCAL_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     _local_conn = sqlite3.connect(str(LOCAL_DB_PATH), check_same_thread=False)
     _local_conn.row_factory = sqlite3.Row
     _local_conn.executescript(SCHEMA_SQLITE)
@@ -733,7 +761,12 @@ async def init_db() -> None:
     
     cursor = _local_conn.cursor()
 
-    # Dynamic Migration: ensure date_of_birth column exists in volunteers table
+    # Dynamic Migration: ensure volunteers table has date_of_birth, occupation not null, and correct ages
+    try:
+        cursor.execute("UPDATE volunteers SET occupation = 'Not provided' WHERE occupation IS NULL OR trim(occupation) = ''")
+    except Exception as e:
+        print(f"[WARN] Could not sanitize occupation in volunteers: {e}")
+
     cursor.execute("PRAGMA table_info(volunteers)")
     vol_cols = {row[1] for row in cursor.fetchall()}
     if "date_of_birth" not in vol_cols:
@@ -741,6 +774,22 @@ async def init_db() -> None:
             cursor.execute("ALTER TABLE volunteers ADD COLUMN date_of_birth TEXT")
         except Exception as e:
             print(f"[WARN] Could not add date_of_birth column: {e}")
+
+    # Recalculate and synchronize age for any records with date_of_birth
+    try:
+        cursor.execute("SELECT id, date_of_birth FROM volunteers WHERE date_of_birth IS NOT NULL")
+        today = date.today()
+        for v_id, v_dob in cursor.fetchall():
+            if v_dob:
+                try:
+                    d = datetime.strptime(v_dob.strip()[:10], "%Y-%m-%d").date()
+                    calc_a = today.year - d.year - ((today.month, today.day) < (d.month, d.day))
+                    cursor.execute("UPDATE volunteers SET age = ? WHERE id = ?", (max(0, calc_a), v_id))
+                except Exception:
+                    pass
+    except Exception as e:
+        print(f"[WARN] Could not recalculate volunteer ages: {e}")
+    _local_conn.commit()
 
     # Dynamic Migration: ensure all new columns exist in dinvishesh table
     cursor.execute("PRAGMA table_info(dinvishesh)")
@@ -784,7 +833,8 @@ async def init_db() -> None:
     # Seed rich, verified historical events if empty or fewer than 10
     cursor.execute("SELECT COUNT(*) FROM dinvishesh")
     count_din = cursor.fetchone()[0]
-    if count_din < 12:
+    should_seed_dinvishesh = count_din < 12
+    if should_seed_dinvishesh:
         verified_events = [
             (
                 "din-coronation-shivaji", "06-06", 6, 6, 1674,
@@ -1098,13 +1148,6 @@ async def init_db() -> None:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             verified_events
         )
-    # Auto-seed all Dinvishesh events if needed
-    try:
-        from import_all_dinvishesh import run_all_imports
-        run_all_imports()
-    except Exception as e:
-        print(f"[WARN] Dinvishesh seed note: {e}")
-
     # Dynamic Migration: ensure all new columns exist in donations table
     cursor.execute("PRAGMA table_info(donations)")
     don_cols = {row[1] for row in cursor.fetchall()}
@@ -1112,6 +1155,7 @@ async def init_db() -> None:
         ("donation_amount", "REAL DEFAULT 0"),
         ("donation_date", "TEXT DEFAULT ''"),
         ("purpose", "TEXT DEFAULT 'सामान्य संवर्धन निधी'"),
+        ("upi_id", "TEXT DEFAULT ''"),
         ("transaction_reference", "TEXT DEFAULT ''"),
         ("phone_private", "TEXT DEFAULT ''"),
         ("email_private", "TEXT DEFAULT ''"),
@@ -1148,6 +1192,15 @@ async def init_db() -> None:
 
     _local_conn.commit()
 
+    # Importers open their own SQLite connections, so run them after migrations commit.
+    # Only seed a new database; later startups must not overwrite Admin-edited records.
+    if should_seed_dinvishesh and not IS_VERCEL_RUNTIME:
+        try:
+            from import_all_dinvishesh import run_all_imports
+            run_all_imports()
+        except Exception as e:
+            print(f"[WARN] Dinvishesh seed note: {e}")
+
     if create_client is not None and _has_real_supabase_key():
         try:
             sdk = create_client(SUPABASE_URL, SUPABASE_KEY)
@@ -1160,6 +1213,8 @@ async def init_db() -> None:
             return
         except Exception as e:
             print(f"[WARN] Supabase SDK initialization warning: {e}")
+            if IS_VERCEL_RUNTIME:
+                raise RuntimeError("Unable to initialize Supabase on Vercel.") from e
 
     _supabase_client = HybridSupabaseClient(None, _local_conn)
     if create_client is None:

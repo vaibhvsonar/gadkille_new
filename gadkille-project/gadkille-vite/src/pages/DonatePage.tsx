@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import { Helmet } from 'react-helmet-async';
 import {
   Heart,
@@ -47,6 +48,9 @@ export function DonatePage() {
   const [transactionRef, setTransactionRef] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [copiedUpi, setCopiedUpi] = useState(false);
+  const [useProvidedQr, setUseProvidedQr] = useState(false);
+  const [qrCodeUrl, setQrCodeUrl] = useState('');
+  const [qrCodeError, setQrCodeError] = useState(false);
 
   // Step 3: Receipt Data
   const [receipt, setReceipt] = useState<{
@@ -58,6 +62,7 @@ export function DonatePage() {
     phone: string;
     projectName: string;
     date: string;
+    time: string;
   } | null>(null);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -98,7 +103,10 @@ export function DonatePage() {
   ];
 
   const finalAmount = customAmount ? Number(customAmount) : selectedAmount;
-  const upiId = settings.upiId || 'gadkille@sbi';
+  const upiId =
+    settings.upiId && settings.upiId !== 'gadkille@sbi'
+      ? settings.upiId
+      : 'gadkille.in@ibl';
   const payeeName = settings.nameMarathi || 'Gadkille Sanvardhan Pratishthan';
 
   // Construct standard UPI Payment URI
@@ -106,10 +114,23 @@ export function DonatePage() {
     settings.nameEnglish || 'Gadkille Sanvardhan Pratishthan'
   )}&am=${finalAmount}&cu=INR&tn=${encodeURIComponent(`Donation - ${donorName || 'Donor'}`)}`;
 
-  // Generate QR Code URL
-  const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&margin=10&data=${encodeURIComponent(
-    upiUri
-  )}`;
+  useEffect(() => {
+    let active = true;
+    setQrCodeUrl('');
+    setQrCodeError(false);
+    QRCode.toDataURL(upiUri, { errorCorrectionLevel: 'H', margin: 2, width: 300 })
+      .then(url => {
+        if (active) setQrCodeUrl(url);
+      })
+      .catch(error => {
+        console.error('Unable to generate donation QR code:', error);
+        if (active) setQrCodeError(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [upiUri]);
 
   // Validate Step 1 Form
   const handleProceedToQR = (e: React.FormEvent) => {
@@ -158,9 +179,11 @@ export function DonatePage() {
         projectName,
         paymentMethod: 'PhonePe UPI',
         transactionRef: transactionRef.trim() || undefined,
+        upiId,
         panNumber: panNumber.trim() || undefined,
       });
 
+      const submittedAt = new Date(res.createdAt);
       setReceipt({
         receiptNumber: res.receiptNumber,
         message: res.message,
@@ -169,10 +192,17 @@ export function DonatePage() {
         email: email.trim(),
         phone: phone.trim(),
         projectName,
-        date: new Date().toLocaleDateString('mr-IN', {
+        date: submittedAt.toLocaleDateString('mr-IN', {
           year: 'numeric',
           month: 'long',
           day: 'numeric',
+          timeZone: 'Asia/Kolkata',
+        }),
+        time: submittedAt.toLocaleTimeString('mr-IN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: true,
+          timeZone: 'Asia/Kolkata',
         }),
       });
 
@@ -676,13 +706,53 @@ export function DonatePage() {
                     )}
                   </p>
 
+                  <div className="flex flex-wrap justify-center gap-2" role="group" aria-label={t('QR कोड निवडा', 'Choose a QR code')}>
+                    <button
+                      type="button"
+                      aria-pressed={!useProvidedQr}
+                      onClick={() => setUseProvidedQr(false)}
+                      className={`rounded-full px-4 py-2 text-xs font-bold transition-all ${
+                        !useProvidedQr ? 'bg-white text-[#4d1d82]' : 'bg-white/15 text-white hover:bg-white/25'
+                      }`}
+                    >
+                      {t('रक्कमेसह QR', 'QR with amount')}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={useProvidedQr}
+                      onClick={() => setUseProvidedQr(true)}
+                      className={`rounded-full px-4 py-2 text-xs font-bold transition-all ${
+                        useProvidedQr ? 'bg-white text-[#4d1d82]' : 'bg-white/15 text-white hover:bg-white/25'
+                      }`}
+                    >
+                      {t('संस्थेचा QR', 'Organization QR')}
+                    </button>
+                  </div>
+
                   {/* QR Code Canvas / Box */}
                   <div className="inline-block p-4 bg-white rounded-3xl shadow-2xl border-4 border-amber-300/60 my-2">
-                    <img
-                      src={qrCodeUrl}
-                      alt="PhonePe Donation QR Code"
-                      className="w-56 h-56 sm:w-64 sm:h-64 object-contain rounded-xl mx-auto"
-                    />
+                    {useProvidedQr ? (
+                      <img
+                        src="/images/gadkille-donation-qr.jpeg"
+                        alt={t('गडकिल्ले संवर्धन प्रतिष्ठानचा अधिकृत UPI QR कोड', 'Official UPI QR code for Gadkille Sanvardhan Pratishthan')}
+                        className="w-56 h-56 sm:w-64 sm:h-64 object-contain rounded-xl mx-auto"
+                      />
+                    ) : qrCodeUrl ? (
+                      <img
+                        src={qrCodeUrl}
+                        alt={t('निवडलेल्या देणगी रकमेचा UPI QR कोड', 'UPI QR code for the selected donation amount')}
+                        className="w-56 h-56 sm:w-64 sm:h-64 object-contain rounded-xl mx-auto"
+                      />
+                    ) : qrCodeError ? (
+                      <div className="w-56 h-56 sm:w-64 sm:h-64 flex flex-col items-center justify-center gap-2 text-center text-sm text-red-700">
+                        <AlertCircle size={24} />
+                        {t('QR कोड तयार करता आला नाही. कृपया संस्थेचा QR वापरा.', 'Could not generate the QR code. Please use the organization QR.')}
+                      </div>
+                    ) : (
+                      <div className="w-56 h-56 sm:w-64 sm:h-64 flex items-center justify-center text-[#5f259f]">
+                        <Loader2 size={28} className="animate-spin" />
+                      </div>
+                    )}
                     <div className="mt-2 text-center">
                       <div className="font-serif font-black text-xl text-[#1A1008]">
                         ₹{finalAmount.toLocaleString('en-IN')}
@@ -692,6 +762,14 @@ export function DonatePage() {
                       </div>
                     </div>
                   </div>
+                  {useProvidedQr && (
+                    <p className="text-[11px] text-white/75 max-w-sm mx-auto">
+                      {t(
+                        'संस्थेचा QR स्कॅन केल्यानंतर UPI ॲपमध्ये देणगीची रक्कम तपासा.',
+                        'After scanning the organization QR, confirm the donation amount in your UPI app.'
+                      )}
+                    </p>
+                  )}
 
                   {/* UPI ID Copy Box */}
                   <div className="mt-4 max-w-sm mx-auto bg-black/30 backdrop-blur-sm rounded-2xl p-2.5 px-4 flex items-center justify-between border border-white/20">
@@ -830,12 +908,19 @@ export function DonatePage() {
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between border-b-2 border-[#D4A955]/40 pb-4 mb-5 gap-3">
-                      <div>
-                        <h3 className="font-serif font-black text-xl text-[#1A1008]">
-                          {settings.nameMarathi}
-                        </h3>
-                        <p className="text-[11px] text-[#6E5945]">{settings.nameEnglish}</p>
-                        <p className="text-[10px] text-[#8F7A66]">{settings.address}</p>
+                      <div className="flex items-start gap-3">
+                        <img
+                          src="/images/logo-dark.png"
+                          alt={settings.nameMarathi}
+                          className="h-14 w-14 shrink-0 object-contain"
+                        />
+                        <div>
+                          <h3 className="font-serif font-black text-xl text-[#1A1008]">
+                            {settings.nameMarathi}
+                          </h3>
+                          <p className="text-[11px] text-[#6E5945]">{settings.nameEnglish}</p>
+                          <p className="text-[10px] text-[#8F7A66]">{settings.address}</p>
+                        </div>
                       </div>
                       <div className="text-right">
                         <span className="inline-block px-3 py-1 rounded-full bg-[#A84A20] text-white text-[10px] font-bold">
@@ -845,6 +930,7 @@ export function DonatePage() {
                           {t('पावती क्र.:', 'Receipt No:')} {receipt.receiptNumber}
                         </div>
                         <div className="text-[10px] text-[#8F7A66]">{receipt.date}</div>
+                        <div className="text-[10px] text-[#8F7A66]">{receipt.time}</div>
                       </div>
                     </div>
 

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -56,6 +56,12 @@ import {
   type DinvisheshRecord,
   type ManogatRecord,
   type DonationRecord,
+  type VolunteerPayload,
+  type VolunteerRecord,
+  type ContactPayload,
+  type ContactRecord,
+  type EventRegistrationAdminUpdate,
+  type EventRegistrationRecord,
 } from '@/lib/api';
 import { useSiteData } from '@/context/SiteContext';
 
@@ -161,6 +167,7 @@ type TabId =
   | 'gallery'
   | 'certificates'
   | 'volunteers'
+  | 'registrations'
   | 'donations'
   | 'contacts'
   | 'settings';
@@ -276,6 +283,18 @@ function parseGoogleMapsCoordinates(input: string): { lat: number; lng: number }
   }
 
   return null;
+}
+
+function formatDonationTime(createdAt?: string) {
+  if (!createdAt) return '';
+  const timestamp = new Date(createdAt);
+  if (Number.isNaN(timestamp.getTime())) return '';
+  return timestamp.toLocaleTimeString('en-IN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: 'Asia/Kolkata',
+  });
 }
 
 export function AdminPage() {
@@ -395,6 +414,26 @@ export function AdminPage() {
     afterImg: '',
   });
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
+  const [savingProject, setSavingProject] = useState(false);
+
+  const resetProjectForm = () => {
+    setProjectForm({
+      title: '',
+      fort: '',
+      status: 'सुरू आहे',
+      progress: 50,
+      volunteers: 25,
+      budget: '₹2,50,000',
+      spent: '₹1,25,000',
+      start: 'जानेवारी 2026',
+      end: 'डिसेंबर 2026',
+      impact: '',
+      desc: '',
+      beforeImg: '',
+      afterImg: '',
+    });
+    setEditingProjectId(null);
+  };
 
   const [newsForm, setNewsForm] = useState({
     category: 'संवर्धन',
@@ -501,6 +540,7 @@ export function AdminPage() {
   const [manogatForm, setManogatForm] = useState(EMPTY_MANOGAT);
   const [manogatSearch, setManogatSearch] = useState('');
   const [showManogatPreview, setShowManogatPreview] = useState(false);
+  const [uploadingManogatPhotoId, setUploadingManogatPhotoId] = useState<string | null>(null);
 
   // Donations Verification & Management State
   const EMPTY_DONATION_FORM = {
@@ -510,6 +550,7 @@ export function AdminPage() {
     purpose: 'सामान्य संवर्धन निधी',
     paymentMethod: 'PhonePe UPI',
     transactionRef: '',
+    upiId: '',
     phonePrivate: '',
     emailPrivate: '',
     paymentStatus: 'completed',
@@ -521,6 +562,9 @@ export function AdminPage() {
   };
 
   const [donationsList, setDonationsList] = useState<DonationRecord[]>([]);
+  const [volunteersList, setVolunteersList] = useState<VolunteerRecord[]>([]);
+  const [eventRegistrations, setEventRegistrations] = useState<EventRegistrationRecord[]>([]);
+  const [contactsList, setContactsList] = useState<ContactRecord[]>([]);
   const [donationFilterStatus, setDonationFilterStatus] = useState<string>('all');
   const [donationSearch, setDonationSearch] = useState('');
   const [selectedDonation, setSelectedDonation] = useState<DonationRecord | null>(null);
@@ -529,26 +573,161 @@ export function AdminPage() {
   const [addDonationForm, setAddDonationForm] = useState(EMPTY_DONATION_FORM);
   const [editDonationForm, setEditDonationForm] = useState(EMPTY_DONATION_FORM);
   const [savingDonation, setSavingDonation] = useState(false);
+  const [editingVolunteerId, setEditingVolunteerId] = useState<string | null>(null);
+  const [volunteerEditForm, setVolunteerEditForm] = useState<VolunteerPayload | null>(null);
+  const [editingRegistrationId, setEditingRegistrationId] = useState<string | null>(null);
+  const [registrationEditForm, setRegistrationEditForm] =
+    useState<EventRegistrationAdminUpdate | null>(null);
+  const [editingContactId, setEditingContactId] = useState<string | null>(null);
+  const [contactEditForm, setContactEditForm] =
+    useState<(ContactPayload & { status: string }) | null>(null);
+  const statsRequestInFlight = useRef(false);
+  const dashboardRefreshInFlight = useRef(false);
 
-  const loadStats = async () => {
+  const loadStats = useCallback(async () => {
+    if (statsRequestInFlight.current) return;
+    statsRequestInFlight.current = true;
     setLoading(true);
     try {
-      const [live, certs, dinList, mList, donList] = await Promise.all([
+      const results = await Promise.allSettled([
         api.fetchAdminStats(),
-        api.getCertificates().catch(() => []),
-        api.getDinvishesh().catch(() => []),
-        api.getAllManogatsAdmin().catch(() => []),
-        api.getAdminDonations().catch(() => []),
+        api.getCertificates(),
+        api.getDinvishesh(),
+        api.getAllManogatsAdmin(),
+        api.getAdminDonations({ limit: 1000 }),
+        api.getVolunteers(500),
+        api.getEventRegistrations(500),
+        api.getContacts(500),
       ]);
-      setStats(live);
-      setCertificates(certs);
-      setDinvisheshList(dinList);
-      setManogatList(mList);
-      setDonationsList(donList);
-    } catch (err: any) {
-      setStatusBanner(`⚠️ बॅकएंड कनेक्शन त्रुटी: ${err.message}`);
+      const failures: string[] = [];
+      const [live, certs, dinList, mList, donList, volunteers, registrations, contacts] = results;
+
+      if (live.status === 'fulfilled') setStats(live.value);
+      else failures.push(`आढावा: ${String(live.reason)}`);
+      if (certs.status === 'fulfilled') setCertificates(certs.value);
+      else failures.push(`प्रमाणपत्रे: ${String(certs.reason)}`);
+      if (dinList.status === 'fulfilled') setDinvisheshList(dinList.value);
+      else failures.push(`दिनविशेष: ${String(dinList.reason)}`);
+      if (mList.status === 'fulfilled') setManogatList(mList.value);
+      else failures.push(`मनोगत: ${String(mList.reason)}`);
+      if (donList.status === 'fulfilled') setDonationsList(donList.value);
+      else failures.push(`देणग्या: ${String(donList.reason)}`);
+      if (volunteers.status === 'fulfilled') setVolunteersList(volunteers.value);
+      else failures.push(`स्वयंसेवक: ${String(volunteers.reason)}`);
+      if (registrations.status === 'fulfilled') setEventRegistrations(registrations.value);
+      else failures.push(`कार्यक्रम नोंदणी: ${String(registrations.reason)}`);
+      if (contacts.status === 'fulfilled') setContactsList(contacts.value);
+      else failures.push(`संपर्क संदेश: ${String(contacts.reason)}`);
+
+      if (failures.length) {
+        setStatusBanner(`⚠️ काही Admin नोंदी ताज्या करता आल्या नाहीत: ${failures.join(' | ')}`);
+      }
     } finally {
+      statsRequestInFlight.current = false;
       setLoading(false);
+    }
+  }, []);
+
+  const refreshAdminData = useCallback(async () => {
+    if (!token || dashboardRefreshInFlight.current) return;
+    dashboardRefreshInFlight.current = true;
+    try {
+      await Promise.all([refreshAll(), loadStats()]);
+    } finally {
+      dashboardRefreshInFlight.current = false;
+    }
+  }, [loadStats, refreshAll, token]);
+
+  const startEditingVolunteer = (volunteer: VolunteerRecord) => {
+    setEditingVolunteerId(volunteer.id);
+    setVolunteerEditForm({
+      fullName: volunteer.full_name,
+      dateOfBirth: volunteer.date_of_birth || '',
+      age: volunteer.age,
+      phone: volunteer.phone,
+      email: volunteer.email,
+      district: volunteer.district || '',
+      occupation: volunteer.occupation || '',
+      interests: volunteer.interests || [],
+      availability: volunteer.availability || '',
+      trekkingExperience: volunteer.trekking_experience || '',
+      about: volunteer.about || '',
+    });
+  };
+
+  const handleUpdateVolunteer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingVolunteerId || !volunteerEditForm) return;
+    try {
+      await api.updateVolunteer(editingVolunteerId, volunteerEditForm);
+      setStatusBanner('✅ स्वयंसेवकाची माहिती अद्ययावत झाली.');
+      setEditingVolunteerId(null);
+      setVolunteerEditForm(null);
+      await loadStats();
+    } catch (err: any) {
+      setStatusBanner(`❌ स्वयंसेवकाची माहिती जतन करता आली नाही: ${err.message}`);
+    }
+  };
+
+  const handleDeleteVolunteer = async (volunteer: VolunteerRecord) => {
+    if (!window.confirm(`तुम्हाला "${volunteer.full_name}" यांची नोंद हटवायची आहे का?`)) return;
+    try {
+      await api.deleteVolunteer(volunteer.id);
+      setStatusBanner('✅ स्वयंसेवकाची नोंद हटवली.');
+      await loadStats();
+    } catch (err: any) {
+      setStatusBanner(`❌ स्वयंसेवकाची नोंद हटवता आली नाही: ${err.message}`);
+    }
+  };
+
+  const handleUpdateRegistration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRegistrationId || !registrationEditForm) return;
+    try {
+      await api.updateEventRegistration(editingRegistrationId, registrationEditForm);
+      setStatusBanner('✅ कार्यक्रम नोंदणीची माहिती अद्ययावत झाली.');
+      setEditingRegistrationId(null);
+      setRegistrationEditForm(null);
+      await loadStats();
+    } catch (err: any) {
+      setStatusBanner(`❌ कार्यक्रम नोंदणी अद्ययावत करता आली नाही: ${err.message}`);
+    }
+  };
+
+  const handleDeleteRegistration = async (registration: EventRegistrationRecord) => {
+    if (!window.confirm(`"${registration.full_name}" यांची कार्यक्रम नोंदणी हटवायची आहे का?`)) return;
+    try {
+      await api.deleteEventRegistration(registration.id);
+      setStatusBanner('✅ कार्यक्रम नोंदणी हटवली.');
+      await refreshAll();
+      await loadStats();
+    } catch (err: any) {
+      setStatusBanner(`❌ कार्यक्रम नोंदणी हटवता आली नाही: ${err.message}`);
+    }
+  };
+
+  const handleUpdateContact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingContactId || !contactEditForm) return;
+    try {
+      await api.updateContact(editingContactId, contactEditForm);
+      setStatusBanner('✅ संपर्क संदेश अद्ययावत झाला.');
+      setEditingContactId(null);
+      setContactEditForm(null);
+      await loadStats();
+    } catch (err: any) {
+      setStatusBanner(`❌ संपर्क संदेश अद्ययावत करता आला नाही: ${err.message}`);
+    }
+  };
+
+  const handleDeleteContact = async (contact: ContactRecord) => {
+    if (!window.confirm(`"${contact.full_name}" यांचा संपर्क संदेश हटवायचा आहे का?`)) return;
+    try {
+      await api.deleteContact(contact.id);
+      setStatusBanner('✅ संपर्क संदेश हटवला.');
+      await loadStats();
+    } catch (err: any) {
+      setStatusBanner(`❌ संपर्क संदेश हटवता आला नाही: ${err.message}`);
     }
   };
 
@@ -596,6 +775,21 @@ export function AdminPage() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleUploadManogatPhoto = async (item: ManogatRecord, file: File) => {
+    setUploadingManogatPhotoId(item.id);
+    try {
+      const { url } = await api.uploadImage(file, 'manogat');
+      await api.updateManogat(item.id, { photo: url });
+      setStatusBanner(`✅ "${item.name}" यांचा फोटो अद्ययावत झाला!`);
+      await refreshAll();
+      await loadStats();
+    } catch (err: any) {
+      setStatusBanner(`❌ फोटो अद्ययावत करता आला नाही: ${err.message}`);
+    } finally {
+      setUploadingManogatPhotoId(null);
+    }
+  };
+
   const handleDeleteManogat = async (id: string, name: string) => {
     if (!window.confirm(`तुम्हाला खरोखर "${name}" यांचे मनोगत हटवायचे आहे का?`)) return;
     try {
@@ -632,6 +826,7 @@ export function AdminPage() {
       purpose: d.purpose || d.project_name || 'सामान्य संवर्धन निधी',
       paymentMethod: d.payment_method || d.paymentMethod || 'UPI',
       transactionRef: d.transaction_reference || d.transaction_ref || '',
+      upiId: d.upi_id || '',
       phonePrivate: d.phone_private || d.phone || '',
       emailPrivate: d.email_private || d.email || '',
       paymentStatus: d.payment_status || d.paymentStatus || 'completed',
@@ -880,10 +1075,21 @@ export function AdminPage() {
   };
 
   useEffect(() => {
-    if (token) {
-      loadStats();
-    }
-  }, [token]);
+    if (!token) return;
+
+    const refreshVisibleAdminData = () => {
+      if (document.visibilityState === 'visible') void refreshAdminData();
+    };
+
+    refreshVisibleAdminData();
+    const intervalId = window.setInterval(refreshVisibleAdminData, 30_000);
+    window.addEventListener('focus', refreshVisibleAdminData);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', refreshVisibleAdminData);
+    };
+  }, [token, refreshAdminData]);
 
   useEffect(() => {
     const pendingEditId = localStorage.getItem('gsp_edit_din_id');
@@ -1040,24 +1246,29 @@ export function AdminPage() {
   // Project Save / Delete
   const handleSaveProject = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingProject) return;
+    setSavingProject(true);
     try {
       const payload = {
         ...projectForm,
         beforeImg: projectForm.beforeImg || '/images/conservation.jpg',
         afterImg: projectForm.afterImg || '/images/raigad.jpg',
       };
-      if (editingProjectId) {
-        await api.updateProject(editingProjectId, payload);
+      const projectId = editingProjectId;
+      if (projectId) {
+        await api.updateProject(projectId, payload);
         setStatusBanner('✅ संवर्धन प्रकल्प अद्ययावत झाला!');
       } else {
         await api.createProject(payload);
         setStatusBanner('✅ नवीन संवर्धन प्रकल्प जोडला गेला!');
       }
-      setEditingProjectId(null);
+      resetProjectForm();
       await refreshAll();
       await loadStats();
     } catch (err: any) {
       setStatusBanner(`❌ ${err.message}`);
+    } finally {
+      setSavingProject(false);
     }
   };
 
@@ -1259,8 +1470,9 @@ export function AdminPage() {
     { id: 'gallery', label: 'फोटो गॅलरी', icon: ImageIcon, count: gallery.length },
     { id: 'certificates', label: 'प्रमाणपत्रे (Certificates)', icon: Award, count: certificates.length },
     { id: 'volunteers', label: 'स्वयंसेवक यादी', icon: Users, count: stats.totalVolunteersCount },
+    { id: 'registrations', label: 'कार्यक्रम नोंदणी', icon: CalendarDays, count: stats.totalEventRegistrationsCount },
     { id: 'donations', label: 'देणगी व्यवहार', icon: HandCoins, count: stats.totalDonationsCount },
-    { id: 'contacts', label: 'संपर्क संदेश', icon: MessageSquare, count: stats.recentContacts.length },
+    { id: 'contacts', label: 'संपर्क संदेश', icon: MessageSquare, count: stats.unreadContactsCount },
     { id: 'settings', label: 'वेबसाइट सेटिंग्ज', icon: Settings },
   ];
 
@@ -1328,10 +1540,7 @@ export function AdminPage() {
           </div>
           <div className="flex items-center gap-2.5 flex-wrap">
             <button
-              onClick={() => {
-                refreshAll();
-                loadStats();
-              }}
+              onClick={() => void refreshAdminData()}
               disabled={loading}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold transition-colors"
             >
@@ -2071,7 +2280,12 @@ export function AdminPage() {
                         className="p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 hover:bg-white/[0.02] transition-colors"
                       >
                         <div className="flex items-start gap-4 min-w-0 flex-1">
-                          <div className="w-14 h-14 rounded-full p-[2px] bg-gradient-to-tr from-[#A84A20] via-[#D4A955] to-[#E8D5A3] shrink-0 shadow-sm">
+                          <label
+                            htmlFor={`manogat-photo-${item.id}`}
+                            title="फोटो बदलण्यासाठी क्लिक करा"
+                            aria-busy={uploadingManogatPhotoId === item.id}
+                            className="group relative block w-14 h-14 rounded-full p-[2px] bg-gradient-to-tr from-[#A84A20] via-[#D4A955] to-[#E8D5A3] shrink-0 shadow-sm cursor-pointer focus-within:ring-2 focus-within:ring-[#D4A955] focus-within:ring-offset-2 focus-within:ring-offset-[#1a1f2e]"
+                          >
                             {item.photo ? (
                               <img
                                 src={item.photo}
@@ -2083,7 +2297,33 @@ export function AdminPage() {
                                 {item.name.charAt(0)}
                               </div>
                             )}
-                          </div>
+                            <span
+                              className={`absolute inset-0 flex items-center justify-center rounded-full text-white transition-opacity ${
+                                uploadingManogatPhotoId === item.id
+                                  ? 'bg-black/60 opacity-100'
+                                  : 'bg-black/50 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+                              }`}
+                            >
+                              {uploadingManogatPhotoId === item.id ? (
+                                <Loader2 size={15} className="animate-spin" />
+                              ) : (
+                                <Edit3 size={15} />
+                              )}
+                            </span>
+                            <input
+                              id={`manogat-photo-${item.id}`}
+                              type="file"
+                              accept="image/*"
+                              aria-label={`${item.name} यांचा फोटो बदला`}
+                              disabled={uploadingManogatPhotoId !== null}
+                              className="sr-only"
+                              onChange={e => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (file) void handleUploadManogatPhoto(item, file);
+                              }}
+                            />
+                          </label>
 
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex items-center gap-2 flex-wrap">
@@ -2713,10 +2953,21 @@ export function AdminPage() {
               />
               <button
                 type="submit"
-                className="w-full py-2.5 rounded-xl bg-[#A84A20] hover:bg-[#c15a2a] text-white font-bold text-xs"
+                disabled={savingProject}
+                className="w-full py-2.5 rounded-xl bg-[#A84A20] hover:bg-[#c15a2a] text-white font-bold text-xs disabled:opacity-60"
               >
-                💾 प्रकल्प जतन करा
+                {savingProject ? 'जतन होत आहे...' : '💾 प्रकल्प जतन करा'}
               </button>
+              {editingProjectId && (
+                <button
+                  type="button"
+                  onClick={resetProjectForm}
+                  disabled={savingProject}
+                  className="w-full py-2 rounded-xl border border-white/15 text-white/70 text-xs disabled:opacity-60"
+                >
+                  संपादन रद्द करा
+                </button>
+              )}
             </form>
 
             <div className="lg:col-span-2 bg-[#1a1f2e] rounded-2xl p-5 border border-white/10 space-y-2.5">
@@ -2738,7 +2989,21 @@ export function AdminPage() {
                     <button
                       onClick={() => {
                         setEditingProjectId(p.id);
-                        setProjectForm(p);
+                        setProjectForm({
+                          title: p.title,
+                          fort: p.fort,
+                          status: p.status,
+                          progress: p.progress,
+                          volunteers: p.volunteers,
+                          budget: p.budget,
+                          spent: p.spent,
+                          start: p.start,
+                          end: p.end,
+                          impact: p.impact,
+                          desc: p.desc,
+                          beforeImg: p.beforeImg,
+                          afterImg: p.afterImg,
+                        });
                       }}
                       className="p-2 rounded-lg bg-white/10 text-[#D4A955]"
                     >
@@ -3032,13 +3297,107 @@ export function AdminPage() {
         {activeTab === 'volunteers' && (
           <div className="bg-[#1a1f2e] rounded-2xl border border-white/10 overflow-hidden">
             <div className="px-6 py-4 border-b border-white/10 flex justify-between items-center">
-              <h3 className="font-bold text-sm">👥 नोंदणीकृत स्वयंसेवक ({stats.recentVolunteers.length})</h3>
+              <h3 className="font-bold text-sm">👥 नोंदणीकृत स्वयंसेवक ({volunteersList.length})</h3>
             </div>
+            {editingVolunteerId && volunteerEditForm && (
+              <form onSubmit={handleUpdateVolunteer} className="p-5 border-b border-white/10 space-y-3">
+                <h4 className="font-bold text-sm text-[#D4A955]">स्वयंसेवकाची माहिती संपादित करा</h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <input
+                    required
+                    placeholder="पूर्ण नाव"
+                    value={volunteerEditForm.fullName}
+                    onChange={e => setVolunteerEditForm(prev => prev ? { ...prev, fullName: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    required
+                    type="date"
+                    value={volunteerEditForm.dateOfBirth}
+                    onChange={e => setVolunteerEditForm(prev => prev ? { ...prev, dateOfBirth: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    required
+                    placeholder="मोबाईल"
+                    value={volunteerEditForm.phone}
+                    onChange={e => setVolunteerEditForm(prev => prev ? { ...prev, phone: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    required
+                    type="email"
+                    placeholder="ईमेल"
+                    value={volunteerEditForm.email}
+                    onChange={e => setVolunteerEditForm(prev => prev ? { ...prev, email: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    placeholder="जिल्हा"
+                    value={volunteerEditForm.district || ''}
+                    onChange={e => setVolunteerEditForm(prev => prev ? { ...prev, district: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    required
+                    placeholder="व्यवसाय / शिक्षण"
+                    value={volunteerEditForm.occupation}
+                    onChange={e => setVolunteerEditForm(prev => prev ? { ...prev, occupation: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    placeholder="आवडी (स्वल्पविरामाने वेगळे करा)"
+                    value={(volunteerEditForm.interests || []).join(', ')}
+                    onChange={e => setVolunteerEditForm(prev => prev ? {
+                      ...prev,
+                      interests: e.target.value.split(',').map(value => value.trim()).filter(Boolean),
+                    } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    placeholder="उपलब्धता"
+                    value={volunteerEditForm.availability || ''}
+                    onChange={e => setVolunteerEditForm(prev => prev ? { ...prev, availability: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    placeholder="गडभ्रमंतीचा अनुभव"
+                    value={volunteerEditForm.trekkingExperience || ''}
+                    onChange={e => setVolunteerEditForm(prev => prev ? { ...prev, trekkingExperience: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <textarea
+                    rows={2}
+                    placeholder="अधिक माहिती"
+                    value={volunteerEditForm.about || ''}
+                    onChange={e => setVolunteerEditForm(prev => prev ? { ...prev, about: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs md:col-span-2"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <button type="submit" className="px-3 py-2 rounded-lg bg-[#A84A20] text-xs font-bold">
+                    <Save size={13} className="inline mr-1" /> जतन करा
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingVolunteerId(null);
+                      setVolunteerEditForm(null);
+                    }}
+                    className="px-3 py-2 rounded-lg bg-white/10 text-xs"
+                  >
+                    रद्द करा
+                  </button>
+                </div>
+              </form>
+            )}
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-white/10 text-white/40 uppercase">
                   <tr>
                     <th className="py-3.5 px-6">नाव</th>
+                    <th className="py-3.5 px-6">जन्मतारीख / वय</th>
+                    <th className="py-3.5 px-6">व्यवसाय</th>
                     <th className="py-3.5 px-6">जिल्हा</th>
                     <th className="py-3.5 px-6">मोबाईल / ईमेल</th>
                     <th className="py-3.5 px-6">आवड</th>
@@ -3046,9 +3405,19 @@ export function AdminPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
-                  {stats.recentVolunteers.map(v => (
+                  {volunteersList.map(v => (
                     <tr key={v.id}>
                       <td className="py-3.5 px-6 font-bold">{v.full_name}</td>
+                      <td className="py-3.5 px-6">
+                        {v.date_of_birth ? (
+                          <span>
+                            {v.date_of_birth} <span className="text-[#D4A955] font-semibold">({v.age !== undefined && v.age !== null ? `${v.age} वर्षे` : '—'})</span>
+                          </span>
+                        ) : (
+                          <span>{v.age !== undefined && v.age !== null ? `${v.age} वर्षे` : '—'}</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-6">{v.occupation || '—'}</td>
                       <td className="py-3.5 px-6">{v.district || '—'}</td>
                       <td className="py-3.5 px-6">
                         {v.phone} · {v.email}
@@ -3057,6 +3426,13 @@ export function AdminPage() {
                         {(v.interests || []).join(', ')}
                       </td>
                       <td className="py-3.5 px-6 flex items-center gap-2">
+                        <button
+                          onClick={() => startEditingVolunteer(v)}
+                          className="p-1.5 rounded bg-amber-500/20 text-amber-300"
+                          title="स्वयंसेवक माहिती संपादित करा"
+                        >
+                          <Edit3 size={13} />
+                        </button>
                         <button
                           onClick={async () => {
                             const created = await api.issueCertificate({
@@ -3074,11 +3450,9 @@ export function AdminPage() {
                           📜 प्रमाणपत्र द्या
                         </button>
                         <button
-                          onClick={async () => {
-                            await api.deleteVolunteer(v.id);
-                            await loadStats();
-                          }}
+                          onClick={() => void handleDeleteVolunteer(v)}
                           className="p-1.5 rounded bg-red-500/20 text-red-400"
+                          title="स्वयंसेवक नोंद हटवा"
                         >
                           <Trash2 size={13} />
                         </button>
@@ -3091,7 +3465,125 @@ export function AdminPage() {
           </div>
         )}
 
-        {/* 8. DONATIONS & DONOR VERIFICATION TAB */}
+        {/* 8. EVENT REGISTRATIONS TAB */}
+        {activeTab === 'registrations' && (
+          <div className="bg-[#1a1f2e] rounded-2xl border border-white/10 overflow-hidden">
+            <div className="px-6 py-4 border-b border-white/10">
+              <h3 className="font-bold text-sm">🗓️ कार्यक्रम नोंदणी ({eventRegistrations.length})</h3>
+            </div>
+            {editingRegistrationId && registrationEditForm && (
+              <form onSubmit={handleUpdateRegistration} className="p-5 border-b border-white/10 space-y-3">
+                <h4 className="font-bold text-sm text-[#D4A955]">नोंदणीची माहिती संपादित करा</h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <input
+                    required
+                    placeholder="पूर्ण नाव"
+                    value={registrationEditForm.fullName}
+                    onChange={e => setRegistrationEditForm(prev => prev ? { ...prev, fullName: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    required
+                    placeholder="मोबाईल"
+                    value={registrationEditForm.phone}
+                    onChange={e => setRegistrationEditForm(prev => prev ? { ...prev, phone: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    required
+                    type="email"
+                    placeholder="ईमेल"
+                    value={registrationEditForm.email}
+                    onChange={e => setRegistrationEditForm(prev => prev ? { ...prev, email: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    placeholder="आपत्कालीन संपर्क"
+                    value={registrationEditForm.emergencyContact || ''}
+                    onChange={e => setRegistrationEditForm(prev => prev ? { ...prev, emergencyContact: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <button type="submit" className="px-3 py-2 rounded-lg bg-[#A84A20] text-xs font-bold">
+                    <Save size={13} className="inline mr-1" /> जतन करा
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingRegistrationId(null);
+                      setRegistrationEditForm(null);
+                    }}
+                    className="px-3 py-2 rounded-lg bg-white/10 text-xs"
+                  >
+                    रद्द करा
+                  </button>
+                </div>
+              </form>
+            )}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-white/10 text-white/40 uppercase">
+                  <tr>
+                    <th className="py-3.5 px-5">कार्यक्रम</th>
+                    <th className="py-3.5 px-5">नाव</th>
+                    <th className="py-3.5 px-5">संपर्क</th>
+                    <th className="py-3.5 px-5">सहभागी</th>
+                    <th className="py-3.5 px-5">स्थिती</th>
+                    <th className="py-3.5 px-5">दिनांक</th>
+                    <th className="py-3.5 px-5">कृती</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {eventRegistrations.map(registration => (
+                    <tr key={registration.id}>
+                      <td className="py-3.5 px-5">{registration.event_title}</td>
+                      <td className="py-3.5 px-5 font-bold">{registration.full_name}</td>
+                      <td className="py-3.5 px-5">
+                        <div>{registration.phone}</div>
+                        <div className="text-white/45">{registration.email}</div>
+                      </td>
+                      <td className="py-3.5 px-5">{registration.participants_count}</td>
+                      <td className="py-3.5 px-5">{registration.status}</td>
+                      <td className="py-3.5 px-5">{registration.created_at.slice(0, 10)}</td>
+                      <td className="py-3.5 px-5">
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => {
+                              setEditingRegistrationId(registration.id);
+                              setRegistrationEditForm({
+                                fullName: registration.full_name,
+                                phone: registration.phone,
+                                email: registration.email,
+                                emergencyContact: registration.emergency_contact || '',
+                              });
+                            }}
+                            className="p-1.5 rounded bg-amber-500/20 text-amber-300"
+                            title="नोंदणी संपादित करा"
+                          >
+                            <Edit3 size={13} />
+                          </button>
+                          <button
+                            onClick={() => void handleDeleteRegistration(registration)}
+                            className="p-1.5 rounded bg-red-500/20 text-red-400"
+                            title="नोंदणी हटवा"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {eventRegistrations.length === 0 && (
+                    <tr><td colSpan={7} className="py-8 text-center text-white/40">अद्याप कोणतीही कार्यक्रम नोंदणी नाही.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* 9. DONATIONS & DONOR VERIFICATION TAB */}
         {activeTab === 'donations' && (
           <div className="space-y-6">
             {/* Header & Main Actions */}
@@ -3290,6 +3782,7 @@ export function AdminPage() {
                           (d.purpose || d.project_name || '').toLowerCase().includes(term) ||
                           (d.phone_private || d.phone || '').toLowerCase().includes(term) ||
                           (d.transaction_reference || d.transaction_ref || '').toLowerCase().includes(term) ||
+                          (d.upi_id || '').toLowerCase().includes(term) ||
                           (d.admin_remarks || '').toLowerCase().includes(term)
                         );
                       });
@@ -3354,6 +3847,11 @@ export function AdminPage() {
                                     Ref: {d.transaction_reference || d.transaction_ref}
                                   </span>
                                 )}
+                                {d.upi_id && (
+                                  <span className="block font-mono text-[9px] text-white/30 truncate max-w-[150px]">
+                                    UPI: {d.upi_id}
+                                  </span>
+                                )}
                               </div>
                             </td>
 
@@ -3364,6 +3862,9 @@ export function AdminPage() {
                               </div>
                               <div className="text-[10px] text-white/40 mt-0.5">
                                 📅 {d.donation_date || (d.created_at ? d.created_at.slice(0, 10) : '')}
+                                {formatDonationTime(d.created_at) && (
+                                  <span className="block">🕒 {formatDonationTime(d.created_at)}</span>
+                                )}
                               </div>
                             </td>
 
@@ -3626,6 +4127,18 @@ export function AdminPage() {
                           value={editDonationForm.transactionRef}
                           onChange={e => setEditDonationForm({ ...editDonationForm, transactionRef: e.target.value })}
                           placeholder="उदा. UPI123456789 किंवा बँक UTR"
+                          className="w-full px-3 py-1.5 rounded-xl bg-white/5 border border-white/15 text-white font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-white/60 mb-1">
+                          UPI ID (Payment Account)
+                        </label>
+                        <input
+                          type="text"
+                          value={editDonationForm.upiId}
+                          onChange={e => setEditDonationForm({ ...editDonationForm, upiId: e.target.value })}
+                          placeholder="उदा. donations@bank"
                           className="w-full px-3 py-1.5 rounded-xl bg-white/5 border border-white/15 text-white font-mono text-xs"
                         />
                       </div>
@@ -4770,7 +5283,143 @@ export function AdminPage() {
           </div>
         )}
 
-        {/* 10. SITE SETTINGS TAB */}
+        {/* 10. CONTACT MESSAGES TAB */}
+        {activeTab === 'contacts' && (
+          <div className="bg-[#1a1f2e] rounded-2xl border border-white/10 overflow-hidden">
+            <div className="px-6 py-4 border-b border-white/10">
+              <h3 className="font-bold text-sm">✉️ संपर्क संदेश ({contactsList.length})</h3>
+            </div>
+            {editingContactId && contactEditForm && (
+              <form onSubmit={handleUpdateContact} className="p-5 border-b border-white/10 space-y-3">
+                <h4 className="font-bold text-sm text-[#D4A955]">संपर्क संदेश संपादित करा</h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <input
+                    required
+                    placeholder="पूर्ण नाव"
+                    value={contactEditForm.fullName}
+                    onChange={e => setContactEditForm(prev => prev ? { ...prev, fullName: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    placeholder="मोबाईल"
+                    value={contactEditForm.phone || ''}
+                    onChange={e => setContactEditForm(prev => prev ? { ...prev, phone: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    required
+                    type="email"
+                    placeholder="ईमेल"
+                    value={contactEditForm.email}
+                    onChange={e => setContactEditForm(prev => prev ? { ...prev, email: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <input
+                    placeholder="विषय"
+                    value={contactEditForm.subject || ''}
+                    onChange={e => setContactEditForm(prev => prev ? { ...prev, subject: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs"
+                  />
+                  <select
+                    value={contactEditForm.status}
+                    onChange={e => setContactEditForm(prev => prev ? { ...prev, status: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-[#1a1f2e] border border-white/15 text-xs"
+                  >
+                    <option value="unread">न वाचलेला</option>
+                    <option value="read">वाचलेला</option>
+                  </select>
+                  <textarea
+                    required
+                    rows={3}
+                    placeholder="संदेश"
+                    value={contactEditForm.message}
+                    onChange={e => setContactEditForm(prev => prev ? { ...prev, message: e.target.value } : prev)}
+                    className="px-3 py-2 rounded-lg bg-white/5 border border-white/15 text-xs md:col-span-2"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <button type="submit" className="px-3 py-2 rounded-lg bg-[#A84A20] text-xs font-bold">
+                    <Save size={13} className="inline mr-1" /> जतन करा
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingContactId(null);
+                      setContactEditForm(null);
+                    }}
+                    className="px-3 py-2 rounded-lg bg-white/10 text-xs"
+                  >
+                    रद्द करा
+                  </button>
+                </div>
+              </form>
+            )}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-white/10 text-white/40 uppercase">
+                  <tr>
+                    <th className="py-3.5 px-5">नाव / संपर्क</th>
+                    <th className="py-3.5 px-5">विषय</th>
+                    <th className="py-3.5 px-5">संदेश</th>
+                    <th className="py-3.5 px-5">स्थिती</th>
+                    <th className="py-3.5 px-5">दिनांक</th>
+                    <th className="py-3.5 px-5">कृती</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {contactsList.map(contact => (
+                    <tr key={contact.id}>
+                      <td className="py-3.5 px-5">
+                        <div className="font-bold">{contact.full_name}</div>
+                        <div className="text-white/45">{contact.email}</div>
+                        {contact.phone && <div className="text-white/45">{contact.phone}</div>}
+                      </td>
+                      <td className="py-3.5 px-5">{contact.subject || '—'}</td>
+                      <td className="py-3.5 px-5 max-w-sm">
+                        <p className="line-clamp-3 whitespace-pre-wrap">{contact.message}</p>
+                      </td>
+                      <td className="py-3.5 px-5">{contact.status}</td>
+                      <td className="py-3.5 px-5">{contact.created_at.slice(0, 10)}</td>
+                      <td className="py-3.5 px-5">
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => {
+                              setEditingContactId(contact.id);
+                              setContactEditForm({
+                                fullName: contact.full_name,
+                                phone: contact.phone || '',
+                                email: contact.email,
+                                subject: contact.subject || '',
+                                message: contact.message,
+                                status: contact.status,
+                              });
+                            }}
+                            className="p-1.5 rounded bg-amber-500/20 text-amber-300"
+                            title="संपर्क संदेश संपादित करा"
+                          >
+                            <Edit3 size={13} />
+                          </button>
+                          <button
+                            onClick={() => void handleDeleteContact(contact)}
+                            className="p-1.5 rounded bg-red-500/20 text-red-400"
+                            title="संपर्क संदेश हटवा"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {contactsList.length === 0 && (
+                    <tr><td colSpan={6} className="py-8 text-center text-white/40">अद्याप कोणताही संपर्क संदेश नाही.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* 11. SITE SETTINGS TAB */}
         {activeTab === 'settings' && (
           <form
             onSubmit={handleSaveSettings}

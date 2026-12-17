@@ -140,11 +140,13 @@ CREATE TABLE IF NOT EXISTS public.gallery (
 CREATE TABLE IF NOT EXISTS public.volunteers (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     full_name           VARCHAR(150) NOT NULL,
-    age                 INT CHECK (age IS NULL OR (age >= 15 AND age <= 75)),
+    age                 INT CHECK (age IS NULL OR (age >= 10 AND age <= 120)),
+    date_of_birth       DATE,
     phone               VARCHAR(30)  NOT NULL,
     email               VARCHAR(255) NOT NULL,
     district            VARCHAR(80),
-    occupation          VARCHAR(150),
+    occupation          VARCHAR(150) NOT NULL DEFAULT 'Not provided'
+                        CHECK (BTRIM(occupation) <> ''),
     interests           TEXT[]       DEFAULT '{}',
     availability        VARCHAR(80),
     trekking_experience VARCHAR(80),
@@ -181,6 +183,7 @@ CREATE TABLE IF NOT EXISTS public.donations (
     purpose                 VARCHAR(200) NOT NULL DEFAULT 'सामान्य संवर्धन निधी',
     project_name            VARCHAR(200) NOT NULL DEFAULT 'सामान्य संवर्धन निधी',
     payment_method          VARCHAR(50)  NOT NULL DEFAULT 'UPI',
+    upi_id                  VARCHAR(100) NOT NULL DEFAULT '',
     transaction_ref         VARCHAR(100) DEFAULT '',
     transaction_reference   VARCHAR(100) DEFAULT '',
     pan_number              VARCHAR(20) DEFAULT '',

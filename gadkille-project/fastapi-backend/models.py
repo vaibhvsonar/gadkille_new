@@ -1,4 +1,4 @@
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Union
 from uuid import UUID
 from datetime import datetime, date
 from pydantic import BaseModel, EmailStr, Field, field_validator
@@ -155,14 +155,14 @@ class ImageUploadResponse(BaseModel):
 # ============================================================================
 class VolunteerCreate(BaseModel):
     fullName: str = Field(..., min_length=1, max_length=150)
-    age: Optional[int] = Field(None, ge=15, le=75)
-    dateOfBirth: Optional[str] = Field(None, max_length=10)  # YYYY-MM-DD format
+    dateOfBirth: str = Field(..., min_length=10, max_length=10)  # YYYY-MM-DD format
+    age: Optional[int] = Field(None)  # Client age is optional; server calculates authority age
     phone: str = Field(..., min_length=1, max_length=30)
     email: EmailStr = Field(..., max_length=255)
     district: Optional[str] = Field(None, max_length=80)
-    occupation: Optional[str] = Field(None, max_length=150)
+    occupation: str = Field(..., min_length=1, max_length=150)
     interests: List[str] = Field(default_factory=list)
-    availability: Optional[str] = Field(None, max_length=80)
+    availability: Optional[str] = Field(None, max_length=80)  # Optional for backwards compatibility
     trekkingExperience: Optional[str] = Field(None, max_length=80)
     about: Optional[str] = Field(None, max_length=2000)
 
@@ -171,18 +171,41 @@ class VolunteerCreate(BaseModel):
     def strip_strings(cls, v):
         return v.strip() if isinstance(v, str) else v
 
+    @field_validator("occupation", mode="before")
+    @classmethod
+    def validate_occupation(cls, v):
+        if not v or not isinstance(v, str) or not v.strip():
+            raise ValueError("व्यवसाय / शिक्षण आवश्यक आहे (Occupation is required)")
+        return v.strip()
+
+    @field_validator("dateOfBirth", mode="before")
+    @classmethod
+    def validate_dob(cls, v):
+        if not v or not isinstance(v, str) or not v.strip():
+            raise ValueError("जन्मदिनांक आवश्यक आहे (Date of birth is required)")
+        v_clean = v.strip()[:10]
+        try:
+            dob = datetime.strptime(v_clean, "%Y-%m-%d").date()
+        except ValueError:
+            raise ValueError("अवैध तारीख स्वरूप (Invalid date format, expected YYYY-MM-DD)")
+        
+        today = date.today()
+        if dob > today:
+            raise ValueError("भविष्यातील जन्मतारीख स्वीकारली जाणार नाही (Date of birth cannot be in the future)")
+        return v_clean
+
     @field_validator("email", mode="before")
     @classmethod
     def lowercase_email(cls, v):
         return v.strip().lower() if isinstance(v, str) else v
 
 class VolunteerResponse(BaseModel):
-    id: UUID
+    id: Union[UUID, str]
     certCode: Optional[str] = None
     message: str
 
 class VolunteerRecord(BaseModel):
-    id: UUID
+    id: Union[UUID, str]
     full_name: str
     age: Optional[int] = None
     date_of_birth: Optional[str] = None
@@ -209,12 +232,15 @@ class ContactCreate(BaseModel):
     subject: Optional[str] = Field("सामान्य चौकशी", max_length=150)
     message: str = Field(..., min_length=1, max_length=3000)
 
+class ContactAdminUpdate(ContactCreate):
+    status: str = Field("read", min_length=1, max_length=30)
+
 class ContactResponse(BaseModel):
     id: UUID
     message: str
 
 class ContactRecord(BaseModel):
-    id: UUID
+    id: str
     full_name: str
     phone: Optional[str] = None
     email: str
@@ -234,6 +260,7 @@ class DonationCreate(BaseModel):
     projectName: str = Field("सामान्य संवर्धन निधी", max_length=150)
     paymentMethod: str = Field("UPI", max_length=50)
     transactionRef: Optional[str] = Field(None, max_length=100)
+    upiId: Optional[str] = Field(None, max_length=100)
     panNumber: Optional[str] = Field(None, max_length=20)
     displayNamePublic: bool = True
     displayAmountPublic: bool = False
@@ -245,6 +272,7 @@ class DonationAdminCreate(BaseModel):
     purpose: str = Field("सामान्य संवर्धन निधी", max_length=150)
     paymentMethod: str = Field("UPI", max_length=50)
     transactionRef: Optional[str] = Field(None, max_length=100)
+    upiId: Optional[str] = Field(None, max_length=100)
     phonePrivate: Optional[str] = Field(None, max_length=30)
     emailPrivate: Optional[EmailStr] = None
     paymentStatus: str = Field("completed", max_length=50)
@@ -261,6 +289,7 @@ class DonationAdminUpdate(BaseModel):
     purpose: Optional[str] = None
     paymentMethod: Optional[str] = None
     transactionRef: Optional[str] = None
+    upiId: Optional[str] = None
     phonePrivate: Optional[str] = None
     emailPrivate: Optional[str] = None
     paymentStatus: Optional[str] = None
@@ -275,6 +304,7 @@ class DonationResponse(BaseModel):
     id: UUID
     receiptNumber: str
     message: str
+    createdAt: str
 
 class DonationRecord(BaseModel):
     id: str
@@ -289,6 +319,7 @@ class DonationRecord(BaseModel):
     projectName: Optional[str] = None
     payment_method: str = "UPI"
     paymentMethod: Optional[str] = None
+    upi_id: Optional[str] = ""
     transaction_ref: Optional[str] = None
     transactionRef: Optional[str] = None
     transaction_reference: Optional[str] = None
@@ -354,8 +385,15 @@ class EventRegistrationRecord(BaseModel):
     phone: str
     email: str
     participants_count: int
+    emergency_contact: Optional[str] = None
     status: str
     created_at: datetime
+
+class EventRegistrationAdminUpdate(BaseModel):
+    fullName: str = Field(..., min_length=1, max_length=150)
+    phone: str = Field(..., min_length=1, max_length=30)
+    email: EmailStr = Field(..., max_length=255)
+    emergencyContact: Optional[str] = Field(None, max_length=50)
 
 # ============================================================================
 # 10. Digital Certificates Schemas

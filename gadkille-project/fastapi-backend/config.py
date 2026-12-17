@@ -4,6 +4,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+IS_VERCEL_RUNTIME = os.getenv("VERCEL") == "1" or bool(os.getenv("VERCEL_ENV"))
+
 def _extract_supabase_url() -> str:
     url = (
         os.getenv("SUPABASE_URL")

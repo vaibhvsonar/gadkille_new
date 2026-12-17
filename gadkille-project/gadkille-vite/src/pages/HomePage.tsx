@@ -13,16 +13,18 @@ import {
   Landmark,
   Leaf,
   Sparkles,
-  Award,
+  X,
 } from 'lucide-react';
 import { useSiteData } from '@/context/SiteContext';
 import { EmptyDatabaseState } from '@/components/ui';
 import { api, type DinvisheshRecord } from '@/lib/api';
-import { Dinvishesh3DCard } from '@/components/Dinvishesh3DCard';
+import { OpeningVideoIntro } from '@/components/OpeningVideoIntro';
 
 export function HomePage() {
-  const { settings, forts, projects, events, loading, t } = useSiteData();
+  const { settings, forts, projects, events, gallery, loading, t } = useSiteData();
+  const ongoingProjects = projects.filter(project => project.status === 'सुरू आहे');
   const [todayDinvishesh, setTodayDinvishesh] = useState<DinvisheshRecord | null>(null);
+  const [showTodayDinvishesh, setShowTodayDinvishesh] = useState(true);
 
   useEffect(() => {
     const fetchTodayEvent = async () => {
@@ -53,11 +55,11 @@ export function HomePage() {
   const upcomingEvents = events.slice(0, 3);
 
   const statsList = [
-    { num: `${settings.statForts || forts.length}`, label: t('नोंदणीकृत गडकिल्ले', 'Registered Forts'), icon: '🏰' },
-    { num: `${settings.statCampaigns || projects.length}`, label: t('संवर्धन मोहिमा', 'Conservation Drives'), icon: '🔧' },
-    { num: `${settings.statVolunteers}`, label: t('स्वयंसेवक', 'Volunteers'), icon: '👥' },
-    { num: `${settings.statEvents || events.length}`, label: t('कार्यक्रम', 'Events'), icon: '📅' },
-    { num: `${settings.statTrees}`, label: t('वृक्षारोपण', 'Trees Planted'), icon: '🌳' },
+    { num: `${settings.statForts || forts.length}`, label: t('नोंदणीकृत गडकिल्ले', 'Registered Forts'), icon: '🏰', to: '/forts' },
+    { num: `${settings.statCampaigns || projects.length}`, label: t('संवर्धन मोहिमा', 'Conservation Drives'), icon: '🔧', to: '/conservation' },
+    { num: `${settings.statVolunteers}`, label: t('स्वयंसेवक', 'Volunteers'), icon: '👥', to: '/volunteer' },
+    { num: `${settings.statEvents || events.length}`, label: t('कार्यक्रम', 'Events'), icon: '📅', to: '/events' },
+    { num: `${settings.statTrees}`, label: t('वृक्षारोपण', 'Trees Planted'), icon: '🌳', to: '/conservation' },
   ];
 
   const statusStyle: Record<string, { bg: string; text: string; dot: string }> = {
@@ -77,7 +79,9 @@ export function HomePage() {
   };
 
   return (
-    <div>
+    <div className="flex flex-col">
+      <OpeningVideoIntro />
+
       <Helmet>
         <title>
           {t(
@@ -161,6 +165,12 @@ export function HomePage() {
             >
               {t('स्वयंसेवक बना', 'Become a Volunteer')}
             </Link>
+            <Link
+              to="/donate"
+              className="inline-flex items-center gap-2 px-5 py-3.5 rounded-lg font-semibold text-[#D4A955] text-sm border border-[#D4A955]/40 hover:bg-[#D4A955]/15 hover:border-[#D4A955] transition-all backdrop-blur-sm"
+            >
+              ❤️ {t('देणगी द्या', 'Donate Now')}
+            </Link>
           </div>
 
           <div className="mt-14 flex flex-wrap gap-8">
@@ -184,17 +194,19 @@ export function HomePage() {
       </section>
 
       {/* 2. STATS BAR */}
-      <section className="bg-[#0F0A04] border-b border-[rgba(181,138,69,0.2)]" data-no-translate>
+      <section className="order-3 bg-[#0F0A04] border-b border-[rgba(181,138,69,0.2)]" data-no-translate>
         <div className="max-w-[1100px] mx-auto px-6 py-12">
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-6 lg:gap-4">
             {statsList.map((stat, i) => (
-              <div
+              <Link
                 key={i}
-                className="flex flex-col items-center text-center gap-2 p-4 rounded-2xl border border-[rgba(181,138,69,0.1)] hover:border-[rgba(181,138,69,0.3)] transition-colors"
+                to={stat.to}
+                aria-label={`${stat.num} ${stat.label}`}
+                className="group flex flex-col items-center text-center gap-2 p-4 rounded-2xl border border-[rgba(181,138,69,0.1)] hover:border-[rgba(181,138,69,0.4)] hover:bg-white/[0.04] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4A955] transition-colors"
               >
                 <span className="text-2xl">{stat.icon}</span>
                 <div
-                  className="text-[#D4A955] font-black leading-none font-serif"
+                  className="text-[#D4A955] font-black leading-none font-serif group-hover:text-[#F3D889] transition-colors"
                   style={{ fontSize: 'clamp(1.8rem, 3vw, 2.5rem)' }}
                 >
                   {stat.num}
@@ -202,57 +214,75 @@ export function HomePage() {
                 <div className="text-[rgba(255,255,255,0.65)] text-[12px] font-medium tracking-wide leading-tight">
                   {stat.label}
                 </div>
-              </div>
+              </Link>
             ))}
           </div>
         </div>
       </section>
 
       {/* 2.5. TODAY'S DINVISHESH (आजचा दिनविशेष) */}
-      {todayDinvishesh && (
-        <section className="bg-gradient-to-b from-[#140C06] via-[#1E1208] to-[#140C06] text-[#F3E8D0] py-16 sm:py-20 border-b border-[#B58A45]/30 relative overflow-hidden">
-          <div className="absolute top-0 right-1/4 w-80 h-80 bg-[#A84A20]/15 rounded-full blur-3xl pointer-events-none" />
-          <div className="absolute bottom-0 left-1/4 w-80 h-80 bg-[#D4A955]/10 rounded-full blur-3xl pointer-events-none" />
-
-          <div className="max-w-[1200px] mx-auto px-6 relative z-10">
-            <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-6 mb-10">
-              <div>
-                <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 border border-[#D4A955]/40 text-[#D4A955] text-xs font-serif uppercase tracking-widest mb-3 backdrop-blur shadow-sm">
-                  <Sparkles size={14} className="animate-spin text-[#D4A955]" />
-                  <span>{t('📜 आजचा दिनविशेष', "Today's Historical Event")}</span>
-                </div>
-                <h2 className="font-serif text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight text-white">
-                  {t('इतिहासातील आजचा दिवस', 'Today in Maratha History')}
-                </h2>
-                <p className="text-white/70 text-xs sm:text-sm mt-1">
-                  {new Date().toLocaleDateString('mr-IN', { day: 'numeric', month: 'long', year: 'numeric' })}
-                </p>
-              </div>
-
-              <Link
-                to="/dinvishesh"
-                className="shrink-0 inline-flex items-center gap-2.5 px-6 py-3 rounded-xl bg-[#A84A20] hover:bg-[#c15a2a] text-white font-bold text-xs sm:text-sm shadow-xl shadow-[rgba(168,74,32,0.3)] hover:scale-105 transition-all border border-[#D4A955]/40"
-              >
-                <span>{t('संपूर्ण दिनविशेष पहा', 'Explore Complete Dinvishesh')}</span>
-                <ArrowRight size={16} />
-              </Link>
+      {todayDinvishesh && showTodayDinvishesh && (
+        <aside
+          role="dialog"
+          aria-modal="false"
+          aria-labelledby="today-dinvishesh-title"
+          className="fixed bottom-4 right-4 z-40 w-[min(24rem,calc(100vw-2rem))] max-h-[calc(100vh-2rem)] overflow-y-auto rounded-2xl border border-[#D4A955]/40 bg-[#181008]/95 text-[#F3E8D0] shadow-2xl backdrop-blur-md sm:bottom-6 sm:right-6"
+        >
+          <div className="flex items-center justify-between gap-3 px-4 pt-3.5 pb-2">
+            <div className="inline-flex items-center gap-2 text-[#D4A955] text-xs font-bold uppercase tracking-wider">
+              <Sparkles size={14} />
+              <span>{t('आजचा दिनविशेष', "Today's Historical Event")}</span>
             </div>
-
-            {/* Master 3D Dinvishesh Interactive Card */}
-            <div className="mt-4">
-              <Dinvishesh3DCard
-                event={todayDinvishesh}
-                theme="dark"
-                showNavControls={false}
-              />
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowTodayDinvishesh(false)}
+              aria-label={t('दिनविशेष बंद करा', 'Close historical event')}
+              className="rounded-full p-1.5 text-white/65 hover:bg-white/10 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#D4A955]"
+            >
+              <X size={16} />
+            </button>
           </div>
-        </section>
+
+          <Link to="/dinvishesh" className="block">
+            <div className="relative h-32 overflow-hidden">
+              <img
+                src={todayDinvishesh.image_url || todayDinvishesh.image || '/images/raigad.jpg'}
+                alt={todayDinvishesh.title_marathi || todayDinvishesh.title}
+                className="h-full w-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/80 to-transparent" />
+              <span className="absolute bottom-2.5 left-3 text-[11px] font-semibold text-white/90">
+                {t(
+                  new Date(2000, todayDinvishesh.month - 1, todayDinvishesh.day).toLocaleDateString('mr-IN', { day: 'numeric', month: 'long' }),
+                  new Date(2000, todayDinvishesh.month - 1, todayDinvishesh.day).toLocaleDateString('en-US', { day: 'numeric', month: 'long' })
+                )}
+                {todayDinvishesh.year ? ` · ${todayDinvishesh.year}` : ''}
+              </span>
+            </div>
+            <div className="p-4 pt-3">
+              <h2 id="today-dinvishesh-title" className="font-serif text-base font-bold leading-snug text-white line-clamp-2">
+                {t(
+                  todayDinvishesh.title_marathi || todayDinvishesh.title,
+                  todayDinvishesh.title_english || todayDinvishesh.title_en || todayDinvishesh.title
+                )}
+              </h2>
+              <p className="mt-1.5 text-xs leading-relaxed text-white/70 line-clamp-3">
+                {t(
+                  todayDinvishesh.description_marathi || todayDinvishesh.description,
+                  todayDinvishesh.description_english || todayDinvishesh.description_en || todayDinvishesh.description
+                )}
+              </p>
+              <span className="mt-3 inline-flex items-center gap-1.5 text-xs font-bold text-[#D4A955]">
+                {t('संपूर्ण दिनविशेष पहा', 'Explore the event')} <ArrowRight size={14} />
+              </span>
+            </div>
+          </Link>
+        </aside>
       )}
 
       {/* 3. FORT SPOTLIGHT */}
       {spotlight && (
-        <section className="bg-white py-24 sm:py-32">
+        <section className="order-1 bg-white py-24 sm:py-32">
           <div className="max-w-[1200px] mx-auto px-6">
             <div className="flex items-center gap-3 mb-16">
               <div className="w-12 h-[3px] bg-[#C1521F] rounded-full" />
@@ -350,7 +380,7 @@ export function HomePage() {
       )}
 
       {/* 4. QUOTE BANNER */}
-      <section className="relative bg-[#0F0A04] py-24 overflow-hidden">
+      <section className="order-4 relative bg-[#0F0A04] py-24 overflow-hidden">
         <div className="absolute top-0 left-0 right-0 h-[3px] bg-gradient-to-r from-transparent via-[#B58A45] to-transparent" />
         <div className="absolute bottom-0 left-0 right-0 h-[3px] bg-gradient-to-r from-transparent via-[#B58A45] to-transparent" />
         <div className="relative z-10 max-w-3xl mx-auto px-6 text-center">
@@ -373,7 +403,7 @@ export function HomePage() {
       </section>
 
       {/* 5. FEATURED FORTS */}
-      <section className="bg-[#F5EDD8] py-24">
+      <section className="order-5 bg-[#F5EDD8] py-24">
         <div className="max-w-[1200px] mx-auto px-6">
           <div className="mb-14 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-5">
             <div>
@@ -483,22 +513,23 @@ export function HomePage() {
         </div>
       </section>
 
+      <div className="order-2 flex flex-col">
       {/* 6. CONSERVATION PROJECTS */}
-      <section className="bg-[#0F0A04] py-24">
+      <section className="order-2 bg-[#0F0A04] py-24">
         <div className="max-w-[1200px] mx-auto px-6">
           <div className="mb-14 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
             <div>
               <div className="flex items-center gap-3 mb-3">
                 <div className="w-10 h-[3px] bg-[#D4A955] rounded-full" />
                 <span className="font-cinzel text-[11px] uppercase tracking-[0.22em] text-[#D4A955] font-semibold">
-                  {t('चालू संवर्धन प्रकल्प', 'Ongoing Conservation Projects')}
+                  {t('सुरू संवर्धन प्रकल्प', 'Ongoing Conservation Projects')}
                 </span>
               </div>
               <h2
                 className="text-white font-black leading-tight font-serif"
                 style={{ fontSize: 'clamp(2rem, 4vw, 3rem)' }}
               >
-                {t('आमचे चालू संवर्धन कार्य', 'Our Active Conservation Work')}
+                {t('आमचे सुरू असलेले संवर्धन कार्य', 'Our Active Conservation Work')}
               </h2>
             </div>
             <Link
@@ -515,16 +546,16 @@ export function HomePage() {
                 <div key={i} className="bg-white/5 rounded-2xl h-56 animate-pulse border border-white/10" />
               ))}
             </div>
-          ) : projects.length === 0 ? (
+          ) : ongoingProjects.length === 0 ? (
             <EmptyDatabaseState
               title={t(
-                'कोणताही संवर्धन प्रकल्प अद्याप नोंदवलेला नाही',
-                'No conservation projects added yet'
+                'सध्या सुरू असलेला संवर्धन प्रकल्प उपलब्ध नाही',
+                'No ongoing conservation projects available'
               )}
             />
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-              {projects.slice(0, 4).map(proj => {
+              {ongoingProjects.slice(0, 4).map(proj => {
                 const conf = statusConf[proj.status] || statusConf['नियोजित'];
                 return (
                   <div
@@ -568,14 +599,16 @@ export function HomePage() {
                       <p className="text-white/50 text-[11px] mt-1.5">{proj.impact}</p>
                     </div>
 
-                    <div className="flex items-center justify-between pt-4 border-t border-white/10 text-[12px]">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 border-t border-white/10 text-[12px]">
                       <span className="flex items-center gap-1.5 text-white/65">
                         <Users size={11} /> {proj.volunteers} {t('स्वयंसेवक', 'Volunteers')}
                       </span>
                       <span className="flex items-center gap-1.5 text-white/65">
-                        <Clock size={11} /> {proj.end} {t('पर्यंत', 'Target')}
+                        <Clock size={11} /> {proj.start} - {proj.end}
                       </span>
-                      <span className="text-[#D4A955] font-bold">{proj.budget}</span>
+                      <span className="text-[#D4A955] font-bold">
+                        {t('खर्च', 'Spent')}: {proj.spent} / {proj.budget}
+                      </span>
                     </div>
                   </div>
                 );
@@ -586,7 +619,7 @@ export function HomePage() {
       </section>
 
       {/* 7. UPCOMING EVENTS */}
-      <section className="bg-white py-24">
+      <section className="order-1 bg-white py-24">
         <div className="max-w-[1200px] mx-auto px-6">
           <div className="mb-14 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-5">
             <div>
@@ -696,9 +729,71 @@ export function HomePage() {
           )}
         </div>
       </section>
+      </div>
+
+      {/* 8. LATEST GALLERY */}
+      <section className="order-6 bg-[#0F0A04] py-20">
+        <div className="max-w-[1200px] mx-auto px-6">
+          <div className="mb-10 flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <div className="flex items-center gap-3 mb-3">
+                <div className="w-10 h-[3px] bg-[#D4A955] rounded-full" />
+                <span className="font-cinzel text-[11px] uppercase tracking-[0.22em] text-[#D4A955] font-semibold">
+                  {t('नवीन छायाचित्रे', 'Latest Photos')}
+                </span>
+              </div>
+              <h2
+                className="text-white font-black leading-tight font-serif"
+                style={{ fontSize: 'clamp(2rem, 4vw, 3rem)' }}
+              >
+                {t('गड-किल्ल्यांची छायाचित्रे', 'Fort Gallery')}
+              </h2>
+            </div>
+            <Link
+              to="/gallery"
+              className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#D4A955]/40 px-5 py-2.5 text-sm font-bold text-[#D4A955] transition-colors hover:bg-[#D4A955]/10"
+            >
+              {t('संपूर्ण गॅलरी पहा', 'View Gallery')} <ArrowRight size={14} />
+            </Link>
+          </div>
+
+          {gallery.length === 0 ? (
+            <EmptyDatabaseState
+              title={t('गॅलरीमध्ये अद्याप कोणतेही फोटो जोडलेले नाहीत', 'No photos have been added to the gallery yet')}
+            />
+          ) : (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4">
+              {gallery.slice(0, 4).map(item => (
+                <Link
+                  key={item.id}
+                  to="/gallery"
+                  aria-label={`${t('गॅलरीतील फोटो पहा', 'View gallery photo')}: ${item.caption}`}
+                  className="group relative aspect-[4/3] overflow-hidden rounded-2xl border border-white/10 bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D4A955]"
+                >
+                  <img
+                    src={item.src}
+                    alt={item.caption}
+                    loading="lazy"
+                    className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
+                  <div className="absolute inset-x-0 bottom-0 p-3">
+                    <span className="block text-[10px] font-semibold uppercase tracking-wider text-[#D4A955]">
+                      {item.category}
+                    </span>
+                    <span className="mt-0.5 block line-clamp-2 text-sm font-semibold text-white">
+                      {item.caption}
+                    </span>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
 
       {/* 8. VOLUNTEER CTA + DONATION CTA */}
-      <section className="bg-[#1E1208] py-24 relative overflow-hidden">
+      <section className="order-7 bg-[#1E1208] py-24 relative overflow-hidden">
         <div className="max-w-[1100px] mx-auto px-6 grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
           <div>
             <div className="flex items-center gap-3 mb-5">

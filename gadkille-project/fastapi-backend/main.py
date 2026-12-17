@@ -5,14 +5,15 @@ import re
 import hashlib
 import urllib.request
 from contextlib import asynccontextmanager
-from typing import List, Any, Optional
+from typing import Any, Dict, List, Optional
 from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Depends, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
-from config import CORS_ORIGINS, PORT, HOST, ADMIN_USERNAME, ADMIN_PASSWORD
+from config import IS_VERCEL_RUNTIME, CORS_ORIGINS, PORT, HOST, ADMIN_USERNAME, ADMIN_PASSWORD
 from database import init_db, close_db, get_supabase, LOCAL_UPLOADS_DIR
 from models import (
     AdminLoginRequest, AdminLoginResponse, SiteSettingsSchema,
@@ -23,9 +24,9 @@ from models import (
     GalleryCreate, GalleryRecord,
     ImageUploadRequest, ImageUploadResponse,
     VolunteerCreate, VolunteerResponse, VolunteerRecord,
-    ContactCreate, ContactResponse, ContactRecord,
+    ContactCreate, ContactAdminUpdate, ContactResponse, ContactRecord,
     DonationCreate, DonationAdminCreate, DonationAdminUpdate, DonationResponse, DonationRecord, PublicDonorRecord,
-    EventRegistrationCreate, EventRegistrationResponse, EventRegistrationRecord,
+    EventRegistrationCreate, EventRegistrationResponse, EventRegistrationRecord, EventRegistrationAdminUpdate,
     CertificateCreate, CertificateRecord,
     AdminStatsResponse,
     TeamMemberCreate, TeamMemberRecord,
@@ -65,8 +66,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-LOCAL_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=str(LOCAL_UPLOADS_DIR)), name="uploads")
+if not IS_VERCEL_RUNTIME:
+    LOCAL_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+app.mount(
+    "/uploads",
+    StaticFiles(directory=str(LOCAL_UPLOADS_DIR), check_dir=not IS_VERCEL_RUNTIME),
+    name="uploads",
+)
 
 
 # ============================================================================
@@ -408,7 +414,7 @@ async def create_event(req: EventCreate, supabase: Any = Depends(get_supabase)):
         "date_num": req.dateNum,
         "month_text": req.month,
         "location": req.location,
-        "district": req.district,
+        "district": req.district or "",
         "capacity": req.capacity,
         "registered": req.registered,
         "image": req.image,
@@ -603,19 +609,59 @@ async def delete_gallery_item(item_id: str, supabase: Any = Depends(get_supabase
     return {"deleted": item_id}
 
 
+def _calculate_age(dob_str: Optional[str]) -> Optional[int]:
+    """Accurately calculates age based on date of birth (YYYY-MM-DD), month, and day."""
+    if not dob_str:
+        return None
+    try:
+        dob = datetime.strptime(dob_str.strip()[:10], "%Y-%m-%d").date()
+        today = date.today()
+        age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+        return max(0, age)
+    except Exception:
+        return None
+
+
+def _format_volunteer_record(row: dict) -> VolunteerRecord:
+    dob = row.get("date_of_birth")
+    # Dynamically recalculate age from DOB so it updates as birthdays pass, falling back to stored age if legacy
+    calc_age = _calculate_age(dob) if dob else row.get("age")
+    return VolunteerRecord(
+        id=row["id"],
+        full_name=row["full_name"],
+        age=calc_age,
+        date_of_birth=dob,
+        phone=row["phone"],
+        email=row["email"],
+        district=row.get("district"),
+        occupation=row.get("occupation") or "Not provided",
+        interests=list(row.get("interests") or []),
+        availability=row.get("availability"),
+        trekking_experience=row.get("trekking_experience"),
+        about=row.get("about"),
+        xp_points=int(row.get("xp_points") or 100),
+        level=int(row.get("level") or 1),
+        status=row.get("status") or "active",
+        created_at=row["created_at"],
+    )
+
+
 # ============================================================================
 # 6. Volunteers API
 # ============================================================================
 @app.post("/api/volunteers", response_model=VolunteerResponse, status_code=201, tags=["Volunteers"])
 async def create_volunteer(req: VolunteerCreate, supabase: Any = Depends(get_supabase)):
     new_id = str(uuid.uuid4())
+    # Calculate age strictly server-side using dateOfBirth; never trust client-submitted age
+    server_age = _calculate_age(req.dateOfBirth)
     payload = {
         "id": new_id,
         "full_name": req.fullName,
-        "age": req.age,
+        "date_of_birth": req.dateOfBirth,
+        "age": server_age,
         "phone": req.phone,
         "email": req.email,
-        "district": req.district,
+        "district": req.district or "",
         "occupation": req.occupation,
         "interests": req.interests,
         "availability": req.availability,
@@ -647,26 +693,35 @@ async def list_volunteers(
         .range(offset, offset + limit - 1)
         .execute()
     )
-    return [
-        VolunteerRecord(
-            id=row["id"],
-            full_name=row["full_name"],
-            age=row.get("age"),
-            phone=row["phone"],
-            email=row["email"],
-            district=row["district"],
-            occupation=row.get("occupation"),
-            interests=list(row.get("interests") or []),
-            availability=row.get("availability"),
-            trekking_experience=row.get("trekking_experience"),
-            about=row.get("about"),
-            xp_points=int(row.get("xp_points") or 100),
-            level=int(row.get("level") or 1),
-            status=row.get("status") or "active",
-            created_at=row["created_at"],
-        )
-        for row in res.data
-    ]
+    return [_format_volunteer_record(row) for row in res.data]
+
+
+@app.put("/api/volunteers/{vol_id}", response_model=VolunteerRecord, tags=["Volunteers"])
+async def update_volunteer(
+    vol_id: str,
+    req: VolunteerCreate,
+    supabase: Any = Depends(get_supabase),
+):
+    existing = supabase.table("volunteers").select("id").eq("id", vol_id).execute()
+    if not existing.data:
+        raise HTTPException(status_code=404, detail="स्वयंसेवक नोंद सापडली नाही.")
+
+    payload = {
+        "full_name": req.fullName,
+        "date_of_birth": req.dateOfBirth,
+        "age": _calculate_age(req.dateOfBirth),
+        "phone": req.phone,
+        "email": req.email,
+        "district": req.district or "",
+        "occupation": req.occupation,
+        "interests": req.interests,
+        "availability": req.availability,
+        "trekking_experience": req.trekkingExperience,
+        "about": req.about,
+    }
+    supabase.table("volunteers").update(payload).eq("id", vol_id).execute()
+    updated = supabase.table("volunteers").select("*").eq("id", vol_id).execute()
+    return _format_volunteer_record(updated.data[0])
 
 
 @app.delete("/api/volunteers/{vol_id}", tags=["Volunteers"])
@@ -703,6 +758,29 @@ async def list_contacts(limit: int = Query(100, ge=1, le=500), supabase: Any = D
     return [ContactRecord(**dict(row)) for row in res.data]
 
 
+@app.put("/api/contacts/{contact_id}", response_model=ContactRecord, tags=["Contact"])
+async def update_contact(
+    contact_id: str,
+    req: ContactAdminUpdate,
+    supabase: Any = Depends(get_supabase),
+):
+    existing = supabase.table("contacts").select("id").eq("id", contact_id).execute()
+    if not existing.data:
+        raise HTTPException(status_code=404, detail="संपर्क संदेश सापडला नाही.")
+
+    payload = {
+        "full_name": req.fullName.strip(),
+        "phone": req.phone.strip() if req.phone else None,
+        "email": req.email.strip().lower(),
+        "subject": req.subject,
+        "message": req.message.strip(),
+        "status": req.status,
+    }
+    supabase.table("contacts").update(payload).eq("id", contact_id).execute()
+    updated = supabase.table("contacts").select("*").eq("id", contact_id).execute()
+    return ContactRecord(**updated.data[0])
+
+
 @app.delete("/api/contacts/{contact_id}", tags=["Contact"])
 async def delete_contact(contact_id: str, supabase: Any = Depends(get_supabase)):
     supabase.table("contacts").delete().eq("id", contact_id).execute()
@@ -737,6 +815,7 @@ def _format_donation_record(row: dict) -> DonationRecord:
         projectName=raw_purpose,
         payment_method=row.get("payment_method") or "UPI",
         paymentMethod=row.get("payment_method") or "UPI",
+        upi_id=row.get("upi_id") or "",
         transaction_ref=raw_tx,
         transactionRef=raw_tx,
         transaction_reference=raw_tx,
@@ -856,9 +935,10 @@ async def create_public_donation(req: DonationCreate, supabase: Any = Depends(ge
     The name is NOT displayed publicly until an Admin verifies and approves the record.
     """
     new_id = str(uuid.uuid4())
-    today_str = date.today().isoformat()
-    now_iso = datetime.now().isoformat()
-    receipt_no = f"GSP-80G-{date.today().year}-{random.randint(10000, 99999)}"
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    today_str = now.date().isoformat()
+    now_iso = now.isoformat()
+    receipt_no = f"GSP-80G-{now.year}-{random.randint(10000, 99999)}"
     tx_ref = (req.transactionRef or "").strip() or receipt_no
     donor_name = req.donorName.strip() or "अनाम (Anonymous)"
     clean_phone = (req.phone or "").strip()
@@ -873,6 +953,7 @@ async def create_public_donation(req: DonationCreate, supabase: Any = Depends(ge
         "purpose": req.projectName,
         "project_name": req.projectName,
         "payment_method": req.paymentMethod,
+        "upi_id": (req.upiId or "").strip(),
         "transaction_ref": tx_ref,
         "transaction_reference": tx_ref,
         "pan_number": req.panNumber or "",
@@ -896,7 +977,8 @@ async def create_public_donation(req: DonationCreate, supabase: Any = Depends(ge
     return DonationResponse(
         id=uuid.UUID(new_id),
         receiptNumber=receipt_no,
-        message=f"धन्यवाद! ₹{req.amount:,.0f} ची देणगी यशस्वीरित्या नोंदवली गेली आहे. प्रशासकीय पडताळणीनंतर देणगीदारांच्या यादीत आपले नाव समाविष्ट केले जाईल."
+        message=f"धन्यवाद! ₹{req.amount:,.0f} ची देणगी यशस्वीरित्या नोंदवली गेली आहे. प्रशासकीय पडताळणीनंतर देणगीदारांच्या यादीत आपले नाव समाविष्ट केले जाईल.",
+        createdAt=now_iso,
     )
 
 
@@ -904,9 +986,10 @@ async def create_public_donation(req: DonationCreate, supabase: Any = Depends(ge
 async def create_admin_donation(req: DonationAdminCreate, supabase: Any = Depends(get_supabase)):
     """Admin manual donation entry."""
     new_id = str(uuid.uuid4())
-    today_str = req.donationDate or date.today().isoformat()
-    now_iso = datetime.now().isoformat()
-    receipt_no = f"GSP-80G-{date.today().year}-{random.randint(10000, 99999)}"
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    today_str = req.donationDate or now.date().isoformat()
+    now_iso = now.isoformat()
+    receipt_no = f"GSP-80G-{now.year}-{random.randint(10000, 99999)}"
     tx_ref = (req.transactionRef or "").strip() or receipt_no
     clean_phone = (req.phonePrivate or "").strip()
     clean_email = (str(req.emailPrivate) if req.emailPrivate else "").strip().lower()
@@ -920,6 +1003,7 @@ async def create_admin_donation(req: DonationAdminCreate, supabase: Any = Depend
         "purpose": req.purpose,
         "project_name": req.purpose,
         "payment_method": req.paymentMethod,
+        "upi_id": (req.upiId or "").strip(),
         "transaction_ref": tx_ref,
         "transaction_reference": tx_ref,
         "pan_number": "",
@@ -958,7 +1042,7 @@ async def update_admin_donation(
     if not existing.data:
         raise HTTPException(status_code=404, detail="देणगी नोंद सापडली नाही.")
 
-    now_iso = datetime.now().isoformat()
+    now_iso = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat()
     update_dict: Dict[str, Any] = {"updated_at": now_iso}
 
     if req.donorName is not None:
@@ -973,6 +1057,8 @@ async def update_admin_donation(
         update_dict["project_name"] = req.purpose
     if req.paymentMethod is not None:
         update_dict["payment_method"] = req.paymentMethod
+    if req.upiId is not None:
+        update_dict["upi_id"] = req.upiId.strip()
     if req.transactionRef is not None:
         update_dict["transaction_ref"] = req.transactionRef
         update_dict["transaction_reference"] = req.transactionRef
@@ -1053,6 +1139,52 @@ async def register_for_event(req: EventRegistrationCreate, supabase: Any = Depen
 async def list_event_registrations(limit: int = Query(100, ge=1, le=500), supabase: Any = Depends(get_supabase)):
     res = supabase.table("event_registrations").select("*").order("created_at", desc=True).limit(limit).execute()
     return [EventRegistrationRecord(**dict(row)) for row in res.data]
+
+
+@app.put("/api/events/registrations/{registration_id}", response_model=EventRegistrationRecord, tags=["Events"])
+async def update_event_registration(
+    registration_id: str,
+    req: EventRegistrationAdminUpdate,
+    supabase: Any = Depends(get_supabase),
+):
+    existing = supabase.table("event_registrations").select("id").eq("id", registration_id).execute()
+    if not existing.data:
+        raise HTTPException(status_code=404, detail="कार्यक्रम नोंदणी सापडली नाही.")
+
+    payload = {
+        "full_name": req.fullName.strip(),
+        "phone": req.phone.strip(),
+        "email": req.email.strip().lower(),
+        "emergency_contact": req.emergencyContact.strip() if req.emergencyContact else None,
+    }
+    supabase.table("event_registrations").update(payload).eq("id", registration_id).execute()
+    updated = supabase.table("event_registrations").select("*").eq("id", registration_id).execute()
+    return EventRegistrationRecord(**updated.data[0])
+
+
+@app.delete("/api/events/registrations/{registration_id}", tags=["Events"])
+async def delete_event_registration(registration_id: str, supabase: Any = Depends(get_supabase)):
+    existing = supabase.table("event_registrations").select("*").eq("id", registration_id).execute()
+    if not existing.data:
+        raise HTTPException(status_code=404, detail="कार्यक्रम नोंदणी सापडली नाही.")
+
+    registration = existing.data[0]
+    event_res = supabase.table("events").select("*").eq("id", registration["event_id"]).execute()
+    if event_res.data:
+        event = event_res.data[0]
+        registered = max(
+            0,
+            int(event.get("registered") or 0) - int(registration.get("participants_count") or 1),
+        )
+        status = event.get("status") or "नोंदणी सुरू"
+        if status == "पूर्ण भरले" and registered < int(event.get("capacity") or 0):
+            status = "नोंदणी सुरू"
+        supabase.table("events").update({"registered": registered, "status": status}).eq(
+            "id", registration["event_id"]
+        ).execute()
+
+    supabase.table("event_registrations").delete().eq("id", registration_id).execute()
+    return {"deleted": registration_id}
 
 
 # ============================================================================
@@ -1154,26 +1286,7 @@ async def get_admin_stats(supabase: Any = Depends(get_supabase)):
         totalCertificateTemplatesCount=len(cert_tmpl),
         totalManogatCount=len(manogats),
         recentDonations=[_format_donation_record(r) for r in dons[:30]],
-        recentVolunteers=[
-            VolunteerRecord(
-                id=r["id"],
-                full_name=r["full_name"],
-                age=r.get("age"),
-                phone=r["phone"],
-                email=r["email"],
-                district=r["district"],
-                occupation=r.get("occupation"),
-                interests=list(r.get("interests") or []),
-                availability=r.get("availability"),
-                trekking_experience=r.get("trekking_experience"),
-                about=r.get("about"),
-                xp_points=int(r.get("xp_points") or 100),
-                level=int(r.get("level") or 1),
-                status=r.get("status") or "active",
-                created_at=r["created_at"],
-            )
-            for r in vols[:25]
-        ],
+        recentVolunteers=[_format_volunteer_record(r) for r in vols[:25]],
         recentContacts=[ContactRecord(**dict(r)) for r in msgs[:25]],
     )
 

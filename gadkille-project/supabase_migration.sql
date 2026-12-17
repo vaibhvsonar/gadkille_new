@@ -117,6 +117,56 @@ CREATE TABLE IF NOT EXISTS public.gallery (
     created_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS public.volunteers (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    full_name           VARCHAR(150) NOT NULL,
+    age                 INT CHECK (age IS NULL OR (age >= 10 AND age <= 120)),
+    date_of_birth       DATE,
+    phone               VARCHAR(30) NOT NULL,
+    email               VARCHAR(255) NOT NULL,
+    district            VARCHAR(80),
+    occupation          VARCHAR(150) NOT NULL DEFAULT 'Not provided',
+    interests           TEXT[] DEFAULT '{}',
+    availability        VARCHAR(80),
+    trekking_experience VARCHAR(80),
+    about               TEXT,
+    xp_points           INT NOT NULL DEFAULT 100,
+    level               INT NOT NULL DEFAULT 1,
+    status              VARCHAR(30) NOT NULL DEFAULT 'active',
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Ensure volunteer registration upgrades existing databases safely
+ALTER TABLE public.volunteers
+    ADD COLUMN IF NOT EXISTS date_of_birth DATE,
+    ADD COLUMN IF NOT EXISTS occupation VARCHAR(150);
+
+UPDATE public.volunteers
+SET occupation = 'Not provided'
+WHERE occupation IS NULL OR BTRIM(occupation) = '';
+
+ALTER TABLE public.volunteers
+    ALTER COLUMN occupation SET DEFAULT 'Not provided',
+    ALTER COLUMN occupation SET NOT NULL;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'volunteers_occupation_not_blank'
+          AND conrelid = 'public.volunteers'::regclass
+    ) THEN
+        ALTER TABLE public.volunteers
+            ADD CONSTRAINT volunteers_occupation_not_blank
+            CHECK (BTRIM(occupation) <> '');
+    END IF;
+END $$;
+
+UPDATE public.volunteers
+SET age = DATE_PART('year', AGE(CURRENT_DATE, date_of_birth))::INT
+WHERE date_of_birth IS NOT NULL;
+
 -- 2. Alter existing site_settings column defaults
 ALTER TABLE public.site_settings
     ALTER COLUMN phone1 SET DEFAULT '90496 87970',
@@ -151,3 +201,7 @@ DELETE FROM public.projects WHERE id IN ('p1', 'p2', 'p3', 'p4');
 DELETE FROM public.news WHERE id IN ('n1', 'n2', 'n3');
 DELETE FROM public.gallery WHERE id IN ('g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8');
 DELETE FROM public.certificates WHERE cert_code IN ('GSP-CERT-2026-0194', 'GSP-CERT-2026-0001');
+
+-- 5. Preserve the UPI account used for each donation for admin reconciliation
+ALTER TABLE public.donations
+    ADD COLUMN IF NOT EXISTS upi_id VARCHAR(100) NOT NULL DEFAULT '';

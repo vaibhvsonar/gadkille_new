@@ -3,7 +3,9 @@
  */
 import { uploadToSupabaseStorage } from '@/lib/supabase';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const API_BASE_URL = import.meta.env.DEV
+  ? (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+  : '';
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -156,13 +158,14 @@ export interface GalleryItem {
 
 export interface VolunteerPayload {
   fullName: string;
+  dateOfBirth: string; // YYYY-MM-DD
   age?: number | null;
   phone: string;
   email: string;
   district?: string;
-  occupation?: string;
+  occupation: string;
   interests?: string[];
-  availability?: string;
+  availability?: string; // Kept optional for backward compatibility
   trekkingExperience?: string;
   about?: string;
 }
@@ -171,6 +174,7 @@ export interface VolunteerRecord {
   id: string;
   full_name: string;
   age?: number;
+  date_of_birth?: string;
   phone: string;
   email: string;
   district?: string;
@@ -212,6 +216,7 @@ export interface DonationPayload {
   projectName: string;
   paymentMethod: string;
   transactionRef?: string;
+  upiId?: string;
   panNumber?: string;
   displayNamePublic?: boolean;
   displayAmountPublic?: boolean;
@@ -243,6 +248,7 @@ export interface DonationRecord {
   projectName?: string;
   payment_method: string;
   paymentMethod?: string;
+  upi_id?: string;
   transaction_ref?: string;
   transactionRef?: string;
   transaction_reference?: string;
@@ -279,6 +285,7 @@ export interface AdminDonationCreatePayload {
   purpose: string;
   paymentMethod?: string;
   transactionRef?: string;
+  upiId?: string;
   phonePrivate?: string;
   emailPrivate?: string;
   paymentStatus?: string;
@@ -296,6 +303,7 @@ export interface AdminDonationUpdatePayload {
   purpose?: string;
   paymentMethod?: string;
   transactionRef?: string;
+  upiId?: string;
   phonePrivate?: string;
   emailPrivate?: string;
   paymentStatus?: string;
@@ -316,6 +324,24 @@ export interface EventRegistrationPayload {
   participantsCount: number;
   emergencyContact?: string;
 }
+
+export interface EventRegistrationRecord {
+  id: string;
+  event_id: string;
+  event_title: string;
+  full_name: string;
+  phone: string;
+  email: string;
+  participants_count: number;
+  emergency_contact?: string;
+  status: string;
+  created_at: string;
+}
+
+export type EventRegistrationAdminUpdate = Pick<
+  EventRegistrationPayload,
+  'fullName' | 'phone' | 'email' | 'emergencyContact'
+>;
 
 export interface CertificateData {
   id: string;
@@ -431,6 +457,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  getEventRegistrations: (limit = 500) =>
+    request<EventRegistrationRecord[]>(`/api/events/registrations?limit=${limit}`),
+  updateEventRegistration: (id: string, payload: EventRegistrationAdminUpdate) =>
+    request<EventRegistrationRecord>(`/api/events/registrations/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteEventRegistration: (id: string) =>
+    request<{ deleted: string }>(`/api/events/registrations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 
   // Conservation Projects CRUD
   getProjects: () => request<ConservationProject[]>('/api/projects'),
@@ -468,20 +505,32 @@ export const api = {
     request<{ deleted: string }>(`/api/gallery/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   // Volunteers
-  getVolunteers: () => request<VolunteerRecord[]>('/api/volunteers'),
+  getVolunteers: (limit = 500) =>
+    request<VolunteerRecord[]>(`/api/volunteers?limit=${limit}`),
   registerVolunteer: (payload: VolunteerPayload) =>
     request<{ id: string; certCode?: string; message: string }>('/api/volunteers', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateVolunteer: (id: string, payload: VolunteerPayload) =>
+    request<VolunteerRecord>(`/api/volunteers/${encodeURIComponent(id)}`, {
+      method: 'PUT',
       body: JSON.stringify(payload),
     }),
   deleteVolunteer: (id: string) =>
     request<{ deleted: string }>(`/api/volunteers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   // Contacts
-  getContacts: () => request<ContactRecord[]>('/api/contacts'),
+  getContacts: (limit = 500) =>
+    request<ContactRecord[]>(`/api/contacts?limit=${limit}`),
   sendContactMessage: (payload: ContactPayload) =>
     request<{ id: string; message: string }>('/api/contact', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateContact: (id: string, payload: ContactPayload & { status: string }) =>
+    request<ContactRecord>(`/api/contacts/${encodeURIComponent(id)}`, {
+      method: 'PUT',
       body: JSON.stringify(payload),
     }),
   deleteContact: (id: string) =>
@@ -489,7 +538,7 @@ export const api = {
 
   // Donations & Donor Verification
   getDonations: () => request<DonationRecord[]>('/api/admin/donations'),
-  getAdminDonations: (params?: { verification_status?: string; search?: string }) => {
+  getAdminDonations: (params?: { verification_status?: string; search?: string; limit?: number }) => {
     const q = new URLSearchParams();
     if (params?.verification_status && params.verification_status !== 'all') {
       q.append('verification_status', params.verification_status);
@@ -497,13 +546,16 @@ export const api = {
     if (params?.search) {
       q.append('search', params.search);
     }
+    if (params?.limit) {
+      q.append('limit', params.limit.toString());
+    }
     const queryStr = q.toString() ? `?${q.toString()}` : '';
     return request<DonationRecord[]>(`/api/admin/donations${queryStr}`);
   },
   getPublicDonors: () => request<PublicDonorRecord[]>('/api/donations/public-donors'),
   getDonation: (id: string) => request<DonationRecord>(`/api/admin/donations/${encodeURIComponent(id)}`),
   submitDonation: (payload: DonationPayload) =>
-    request<{ id: string; receiptNumber: string; message: string }>('/api/donations', {
+    request<{ id: string; receiptNumber: string; message: string; createdAt: string }>('/api/donations', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

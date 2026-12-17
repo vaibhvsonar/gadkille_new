@@ -30,7 +30,7 @@ const DEFAULT_SETTINGS: SiteSettings = {
   bankName: 'State Bank of India',
   bankAccount: 'XXXX XXXX XXXX',
   bankIfsc: 'SBIN0XXXXXX',
-  upiId: 'gadkille@sbi',
+  upiId: 'gadkille.in@ibl',
   statForts: 0,
   statCampaigns: 0,
   statVolunteers: 0,
